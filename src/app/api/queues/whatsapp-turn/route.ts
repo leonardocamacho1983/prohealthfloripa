@@ -13,7 +13,6 @@ import { isRetryableTurnStateError, queueTurnRetryDirective,
   requireSettledQueueTurn } from "@/lib/conversations/queue-turn-retry";
 import type { WhatsAppTurnQueueMessage } from "@/lib/conversations/turn-queue";
 import { recoverPendingOutbounds } from "@/lib/conversations/recover-pending-outbounds";
-import { HANDOFF_ACKNOWLEDGEMENT } from "@/lib/handoff/detection";
 import { buildHandoffSummary } from "@/lib/handoff/summary";
 import { recordOperationalMetric } from "@/lib/metrics/repository";
 import { NextfitClient } from "@/lib/nextfit/client";
@@ -35,24 +34,10 @@ async function escalatePermanentFailure(message: WhatsAppTurnQueueMessage, repos
   const reason = "O atendimento automático encontrou uma falha persistente.";
   const history = await repository.getRecentMessages(turn.conversationId, 12);
   const summary = buildHandoffSummary(history, reason);
-  const idempotencyKey = `zernio-failure-handoff-${turn.conversationId}-${turn.revision}`;
   try {
-    const reservation = await repository.reserveOutbound({ conversationId: turn.conversationId,
-      revision: turn.revision, token, bubbleIndex: 0, content: HANDOFF_ACKNOWLEDGEMENT, idempotencyKey });
-    if (reservation === "stale") {
-      await repository.releaseTurn({ conversationId: turn.conversationId, token, state: "stale" });
-      return;
-    }
-    if (reservation === "reserved") {
-      try {
-        await provider.sendText({ accountId: turn.accountId, conversationId: turn.providerConversationId,
-          idempotencyKey, text: HANDOFF_ACKNOWLEDGEMENT });
-        await repository.markOutboundSent({ idempotencyKey });
-      } catch (error) {
-        await repository.markOutboundFailed({ idempotencyKey });
-        throw error;
-      }
-    }
+    // A technical failure is not customer consent. Route it internally for
+    // recovery, but never reuse the customer-authorized transfer message or
+    // pretend that the conversation itself called for a handoff.
     await repository.requestHandoff({ conversationId: turn.conversationId,
       providerAccountId: turn.accountId, providerConversationId: turn.providerConversationId,
       reason, source: "system_failure", summary });
