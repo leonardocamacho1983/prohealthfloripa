@@ -4,6 +4,8 @@ import { NeonConversationRepository } from "@/lib/conversations/neon-repository"
 import { normalizeBrazilianPhoneNumber } from "@/lib/conversations/phone";
 import { adaptiveBatchDelaySeconds, shouldResumePendingHandoff } from "@/lib/conversations/turn-planning";
 import { enqueueWhatsAppTurn } from "@/lib/conversations/turn-queue";
+import { webhookTurnFailoverDelayMs } from "@/lib/conversations/webhook-turn-failover-delay";
+import { processWebhookTurnFailover } from "@/lib/conversations/webhook-turn-failover";
 import { logProcessingEvent } from "@/lib/observability/safe-log";
 import { enqueueTrainingTurn } from "@/lib/training/queue";
 import { TrainingRepository } from "@/lib/training/repository";
@@ -17,7 +19,7 @@ import {
 } from "@/lib/whatsapp/zernio-webhook";
 
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   const apiKey = process.env.ZERNIO_API_KEY;
@@ -169,10 +171,21 @@ export async function POST(request: Request) {
       if (inbound.inserted) {
         after(async () => {
           try {
-            await new ZernioWhatsAppProvider(apiKey).sendTypingIndicator({ accountId: message.accountId,
-              conversationId: message.conversationId });
+            await new Promise((resolve) => setTimeout(resolve,
+              webhookTurnFailoverDelayMs(persistedDelaySeconds)));
+            await processWebhookTurnFailover({
+              apiKey,
+              conversationId: inbound.identity.conversationId,
+              observedRevision: inbound.revision,
+            });
           } catch (error) {
-            console.warn("WhatsApp typing indicator failed", { error: error instanceof Error ? error.name : "UnknownError" });
+            logProcessingEvent("error", {
+              event: "Webhook turn failover failed",
+              eventId: message.eventId,
+              messageId: message.messageId,
+              conversationId: inbound.identity.conversationId,
+              error: error instanceof Error ? error.name : "UnknownError",
+            });
           }
         });
       }
