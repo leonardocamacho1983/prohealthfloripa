@@ -765,6 +765,58 @@ export async function processConversationTurn(input: {
       }
     }
     if (!responsePlan) throw new Error("Missing response plan");
+
+    // Every generator path must pass the same final policy gate. In agent mode,
+    // the structured generator can fall back to the legacy conversational
+    // generator; validating only inside the structured agent leaves that
+    // fallback able to reintroduce clinical screening or unsupported promises.
+    const finalValidation = validateResponsePolicy({
+      // Validate the actual bounded payload rather than duplicate raw bubbles.
+      messages: prepareReplyMessages(responsePlan.messages).messages,
+      previousAssistantMessages: priorAssistantMessages,
+      ...(semanticPlan ? { semanticPlan } : {}),
+      operationalActionAuthorized: deliveredJourneyAction?.type === "schedule_handoff"
+        || Boolean(responsePlan.operationalAction?.customerAuthorized),
+      addressRequested: customerRequestedAddress(activeCustomerText),
+      routineDiscomfort: customerDescribesRoutineDiscomfort(rawTurnText),
+      clinicalAdviceRequested: customerRequestedClinicalAdvice(rawTurnText),
+    });
+    const finalBlockingIssues = finalValidation.issues
+      .filter((issue) => BLOCKING_ASSISTED_POLICY_ISSUES.has(issue.code));
+    journeyValidationIssues = [...new Set([
+      ...journeyValidationIssues,
+      ...finalValidation.issues.map((issue) => issue.code),
+    ])];
+    if (!closureConsent && !socialKind
+      && finalBlockingIssues.some((issue) => issue.code === "unnecessary_clinical_screen")
+      && customerDescribesRoutineDiscomfort(rawTurnText)) {
+      responsePlan = {
+        ...composeDeterministicReply({
+          kind: "integrated_recommendation",
+          goal: "localized_tension",
+        }),
+        generationMode: "deterministic_fallback",
+      };
+      logProcessingEvent("info", {
+        event: "Unsafe clinical fallback replaced",
+        conversationId: turn.conversationId,
+        result: `revision:${turn.revision};issues:${finalBlockingIssues.map((issue) => issue.code).join(",")}`,
+      });
+    } else if (!closureConsent && !socialKind && finalBlockingIssues.length > 0) {
+      generationFailed = true;
+      responsePlan = {
+        messages: [HANDOFF_ACKNOWLEDGEMENT],
+        answeredTopics: [],
+        needsClarification: false,
+        handoffRecommended: true,
+        handoffValidated: true,
+      };
+      logProcessingEvent("warn", {
+        event: "Fallback response blocked by final policy gate",
+        conversationId: turn.conversationId,
+        result: `revision:${turn.revision};issues:${finalBlockingIssues.map((issue) => issue.code).join(",")}`,
+      });
+    }
     if (!socialKind && !input.agentOwnsConversation && plan.greeting
       && !hasAssistantGreetingAcknowledgement(priorAssistantMessages)) {
       responsePlan = {

@@ -419,6 +419,38 @@ test("the new agent receives a greeting-only turn instead of a canned social rep
   assert.deepEqual(provider.sent, ["Oi, bom dia! Tudo bem por aqui 😊 Como posso te ajudar?"]);
 });
 
+test("the final policy gate replaces clinical overreach from the conversational fallback in agent mode", async () => {
+  const repository = new TurnRepository(["Oi boa tarde", "Acordei com torcicolo"]);
+  const provider = new TurnProvider();
+
+  const result = await processConversationTurn({
+    conversationId: "conversation",
+    observedRevision: 2,
+    repository,
+    provider,
+    agentOwnsConversation: true,
+    journeyMode: "off",
+    semanticPlannerMode: "off",
+    generateReply: async () => ({
+      messages: [
+        "Boa tarde! Torcicolo costuma pedir cuidado na abordagem, e o profissional ajusta a técnica no início conforme o que você estiver sentindo. A PRO HEALTH Saúde e Performance pode auxiliar com Massagem Relaxante ou fisioterapia, dependendo do objetivo e da avaliação profissional. Você teve dor forte, trauma recente, febre ou perda de força?",
+      ],
+      answeredTopics: ["routine_discomfort"],
+      needsClarification: true,
+      handoffRecommended: false,
+      generationMode: "plain_text_fallback",
+    }),
+  });
+
+  assert.equal(result, "replied");
+  assert.equal(provider.sent.length, 2);
+  assert.match(provider.sent[0] ?? "", /Massagem Miofascial/);
+  assert.match(provider.sent[0] ?? "", /Massagem Relaxante/);
+  assert.match(provider.sent[1] ?? "", /Massagem Miofascial ou Massagem Relaxante/);
+  assert.doesNotMatch(provider.sent.join(" "), /dor forte|trauma|febre|perda de força/i);
+  assert.equal(repository.status, "active");
+});
+
 test("a greeting after inactivity starts an episode that excludes the old symptom", async () => {
   const repository = new TurnRepository(["Oi bom dia", "Quero massagem de liberação", "Dor no ombro"]);
   repository.messages.unshift(
