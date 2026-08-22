@@ -3,6 +3,7 @@ import { jsonSchema, NoOutputGeneratedError, Output, ToolLoopAgent } from "ai";
 import { getNextfitCatalogContextForMessage } from "../catalog/nextfit-catalog.ts";
 import { customerContextForModel, type CustomerContext } from "../customer-context/index.ts";
 import { HANDOFF_ACKNOWLEDGEMENT } from "../handoff/detection.ts";
+import type { JourneyAction } from "../journey/types.ts";
 import { buildProHealthInstructions } from "../knowledge/prohealth-context.ts";
 import type { WhatsAppReplyPlan } from "./reply-generation-fallback.ts";
 import { gatewayProviderOptions, whatsappModelRouting } from "./gateway-routing.ts";
@@ -72,11 +73,41 @@ function compactMessages(messages: readonly string[]): string[] {
   return messages.map((message) => message.trim()).filter(Boolean).slice(0, 2);
 }
 
+function journeyWritingDirective(action?: JourneyAction): string {
+  if (!action || action.type === "assisted") return "Interprete o pedido e responda naturalmente.";
+  if (action.type === "recommend_integrated_paths" || action.type === "recommend_service") {
+    return `A pessoa descreveu um objetivo cotidiano (${action.goal}). Acolha sem dramatizar, apresente naturalmente no máximo duas opções pertinentes e ofereça um próximo passo útil. Não faça anamnese, não imponha uma escolha binária e não copie um roteiro.`;
+  }
+  if (action.type === "clarify_path_choice" || action.type === "clarify_service_choice") {
+    return "Esclareça a diferença relevante em linguagem humana e faça no máximo uma pergunta que realmente ajude a pessoa a decidir.";
+  }
+  if (action.type === "present_selected_service") {
+    const facts = [
+      action.includePrice ? "o preço confirmado" : "",
+      action.includeDuration ? "a duração confirmada" : "",
+      action.offerHotBath && action.activePilates
+        ? "a experiência opcional de banheira quente após o Pilates, com as condições confirmadas no conhecimento"
+        : "",
+    ].filter(Boolean).join(", ");
+    const nextStep = action.offerHotBath && action.activePilates
+      ? "Pergunte apenas se ela quer incluir essa experiência antes de coletar agenda."
+      : action.nextQuestion
+        ? `Avance perguntando somente ${action.nextQuestion === "day" ? "o dia" : action.nextQuestion === "period" ? "o período" : "o horário"}.`
+        : "Avance naturalmente para a agenda.";
+    return `A escolha do serviço já está feita (${action.service}). Reconheça a escolha sem voltar a oferecer alternativas${facts ? ` e informe somente: ${facts}` : ""}. ${nextStep}`;
+  }
+  if (action.type === "ask_schedule") {
+    return `A conversa está coletando agenda. Pergunte somente o campo que falta (${action.missing}) e preserve o serviço já escolhido.`;
+  }
+  return "Serviço, dia e horário estão completos. Preencha a ação operacional somente se a autorização do cliente estiver clara; não afirme que a operação aconteceu por conta própria.";
+}
+
 export async function generateProHealthAgentReplyPlan(input: {
   message: string;
   context: CustomerContext;
   repairRequested?: boolean;
   currentTurnMessageIds?: readonly string[];
+  journeyAction?: JourneyAction;
 }): Promise<WhatsAppReplyPlan> {
   const { messages } = prepareWhatsAppModelMessages({
     recentMessages: input.context.conversation.recentMessages,
@@ -148,9 +179,14 @@ ${customerContextForModel(input.context, new Date(), input.currentTurnMessageIds
 REGRA FINAL DE PRIORIDADE
 - O conhecimento acima serve para responder perguntas e para recomendar serviços quando a própria pessoa perguntar como a ProHealth pode ajudar.
 - Depois que a pessoa escolher um serviço, pare de recomendar alternativas e avance para o agendamento.
-- Não mencione recovery, banheira, desconto ou serviço complementar se a pessoa não perguntou sobre isso explicitamente neste turno.`,
+- Não mencione recovery, banheira, desconto ou serviço complementar se a pessoa não perguntou sobre isso explicitamente neste turno.
+
+OBJETIVO INTERNO DESTA RESPOSTA
+${journeyWritingDirective(input.journeyAction)}
+
+O objetivo interno orienta a progressão, mas a redação deve ser natural, contextual e não parecer um formulário.`,
     output: Output.object({ schema: outputSchema }),
-    maxOutputTokens: 420,
+    maxOutputTokens: 700,
     maxRetries: 0,
     providerOptions: gatewayProviderOptions({
       fallbackModels: routing.fallbackModels,

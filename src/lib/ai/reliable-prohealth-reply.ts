@@ -1,4 +1,5 @@
 import type { CustomerContext } from "../customer-context/index.ts";
+import type { JourneyAction } from "../journey/types.ts";
 import type { SemanticTurnPlan } from "./semantic-turn-plan.ts";
 import { generateWhatsAppReplyPlan } from "./generate-whatsapp-reply.ts";
 import { generateProHealthAgentReplyPlan } from "./prohealth-whatsapp-agent.ts";
@@ -10,6 +11,7 @@ export type ProHealthReplyInput = {
   repairRequested?: boolean;
   currentTurnMessageIds?: readonly string[];
   semanticPlan?: SemanticTurnPlan;
+  journeyAction?: JourneyAction;
 };
 
 type ReplyGenerator = (input: ProHealthReplyInput) => Promise<WhatsAppReplyPlan>;

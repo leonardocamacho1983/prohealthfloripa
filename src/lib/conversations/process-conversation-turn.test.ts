@@ -4,7 +4,8 @@ import test from "node:test";
 import type { CustomerContext } from "../customer-context/index.ts";
 import { HANDOFF_ACKNOWLEDGEMENT } from "../handoff/detection.ts";
 import type { HandoffStore } from "../handoff/types.ts";
-import { initialJourneyState, type ConversationJourneyState } from "../journey/types.ts";
+import { initialJourneyState, type ConversationJourneyState,
+  type JourneyAction } from "../journey/types.ts";
 import type { WhatsAppProvider } from "../whatsapp/provider.ts";
 import { EmptyTurnInvariantError, prepareReplyMessages,
   processConversationTurn } from "./process-conversation-turn.ts";
@@ -329,13 +330,20 @@ test("closes automatically only after the customer authorizes the agent prompt",
   assert.equal(generated, 0);
 });
 
-test("the durable worker does not restart typing presence during retries", async () => {
+test("the acquired durable worker shows typing once before sending", async () => {
   const repository = new TurnRepository(["Quero massagem relaxante"]);
   const sent: string[] = [];
   let typingSignals = 0;
+  const events: string[] = [];
   const provider: WhatsAppProvider = {
-    async sendText(input) { sent.push(input.text); },
-    async sendTypingIndicator() { typingSignals += 1; },
+    async sendText(input) {
+      events.push("send");
+      sent.push(input.text);
+    },
+    async sendTypingIndicator() {
+      typingSignals += 1;
+      events.push("typing");
+    },
   };
 
   const result = await processConversationTurn({ conversationId: "conversation", observedRevision: 1,
@@ -343,7 +351,8 @@ test("the durable worker does not restart typing presence during retries", async
 
   assert.equal(result, "replied");
   assert.deepEqual(sent, ["A Massagem Relaxante custa R$ 270."]);
-  assert.equal(typingSignals, 0);
+  assert.equal(typingSignals, 1);
+  assert.deepEqual(events, ["typing", "send"]);
 });
 
 test("a greeting-only burst never invokes AI or revives an old topic", async () => {
@@ -458,7 +467,7 @@ test("the final policy gate rejects clinical overreach instead of inventing anot
   assert.equal(repository.releasedState, "failed");
 });
 
-test("agent mode advances an explicit massage choice even when nudges follow and the model would regress", async () => {
+test("agent mode gives an explicit massage choice to the writer as a durable progression objective", async () => {
   const repository = new JourneyTurnRepository([
     "Gostei da ideia da massagem relaxante",
     "Oi",
@@ -475,6 +484,7 @@ test("agent mode advances an explicit massage choice even when nudges follow and
   });
   const provider = new TurnProvider();
   let generated = 0;
+  let receivedAction: JourneyAction | undefined;
 
   const result = await processConversationTurn({
     conversationId: "conversation",
@@ -484,10 +494,11 @@ test("agent mode advances an explicit massage choice even when nudges follow and
     agentOwnsConversation: true,
     journeyMode: "off",
     semanticPlannerMode: "off",
-    generateReply: async () => {
+    generateReply: async ({ journeyAction }) => {
       generated += 1;
+      receivedAction = journeyAction;
       return {
-        messages: ["Oi! Massagem Relaxante é da categoria tradicional/clássica e custa R$ 270 no avulso."],
+        messages: ["Boa escolha. A Massagem Relaxante dura uma hora e custa R$ 270 no avulso. Qual dia funciona melhor para você?"],
         answeredTopics: ["service_price"],
         needsClarification: false,
         handoffRecommended: false,
@@ -496,10 +507,11 @@ test("agent mode advances an explicit massage choice even when nudges follow and
   });
 
   assert.equal(result, "replied");
-  assert.equal(generated, 0);
+  assert.equal(generated, 1);
+  assert.equal(receivedAction?.type, "present_selected_service");
   assert.equal(provider.sent.length, 1);
   assert.match(provider.sent[0] ?? "", /Massagem Relaxante/);
-  assert.match(provider.sent[0] ?? "", /uma hora completa/i);
+  assert.match(provider.sent[0] ?? "", /(?:uma hora completa|dura uma hora)/i);
   assert.match(provider.sent[0] ?? "", /R\$ 270/);
   assert.match(provider.sent[0] ?? "", /Qual dia/i);
   assert.doesNotMatch(provider.sent[0] ?? "", /tradicional|clássica|banheira|Oi!/i);
@@ -979,12 +991,12 @@ test("the original sandbox Relaxante request advances commercially without robot
   assert.doesNotMatch(text, /categoria tradicional|percepção de relaxamento|categoria do serviço e o período/i);
 });
 
-test("a general localized complaint recommends integrated paths in two bubbles without invoking the model", async () => {
+test("a general localized complaint gives the journey objective to the agent without canned copy", async () => {
   const repository = new JourneyTurnRepository([
-    "Estou com muita tensão na lombar, como podem me ajudar?",
+    "Estou com torcicolo",
   ]);
   const provider = new TurnProvider();
-  let generated = false;
+  let receivedAction: JourneyAction | undefined;
 
   const result = await processConversationTurn({
     conversationId: "conversation",
@@ -993,20 +1005,19 @@ test("a general localized complaint recommends integrated paths in two bubbles w
     provider,
     journeyMode: "active",
     agentOwnsConversation: true,
-    generateReply: async () => { generated = true; return reply()(); },
+    generateReply: async ({ journeyAction }) => {
+      receivedAction = journeyAction;
+      return reply("Poxa, torcicolo é bem desconfortável. Temos massagens que podem ajudar com essa tensão, e o profissional ajusta o atendimento quando você chegar. Você prefere entender as opções ou ver os horários?")();
+    },
   });
 
   assert.equal(result, "replied");
-  assert.equal(generated, false);
-  assert.equal(provider.sent.length, 2);
-  assert.match(provider.sent[0] ?? "", /tensão localizada/i);
-  assert.match(provider.sent[0] ?? "", /Massagem Miofascial/i);
-  assert.match(provider.sent[0] ?? "", /Massagem Relaxante/i);
+  assert.equal(receivedAction?.type, "recommend_integrated_paths");
+  assert.equal(provider.sent.length, 1);
+  assert.match(provider.sent[0] ?? "", /torcicolo é bem desconfortável/i);
   assert.doesNotMatch(provider.sent.join("\n"), /Rua Vera Linhares de Andrade|termoterapia/i);
-  assert.match(provider.sent[1] ?? "", /Massagem Miofascial ou Massagem Relaxante/i);
-  assert.doesNotMatch(provider.sent.join("\n"), /se (?:você )?quiser/i);
+  assert.doesNotMatch(provider.sent.join("\n"), /Qual delas faz mais sentido/i);
   assert.equal(repository.journeyState?.dialogue.thermotherapyMentioned, undefined);
-  assert.equal(repository.journeyState?.dialogue.lastQuestion, "service_choice");
   assert.equal(repository.journeyState?.offers.hot_bath, undefined);
 });
 

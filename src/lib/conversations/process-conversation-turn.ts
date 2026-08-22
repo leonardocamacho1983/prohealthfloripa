@@ -18,6 +18,7 @@ import { detectHandoffConsent, detectHandoffRequest, HANDOFF_ACKNOWLEDGEMENT,
 import { buildHandoffSummary } from "../handoff/summary.ts";
 import type { HandoffStore } from "../handoff/types.ts";
 import type { WhatsAppProvider } from "../whatsapp/provider.ts";
+import { startTypingPresence } from "../whatsapp/typing-presence.ts";
 import { needsNextfitEnrichment } from "../nextfit/sync-customer.ts";
 import {
   isExplicitSchedulingAuthorization,
@@ -322,7 +323,8 @@ export async function processConversationTurn(input: {
   repository: ConversationTurnRepository & HandoffStore;
   provider: WhatsAppProvider;
   generateReply: (input: { message: string; context: CustomerContext; repairRequested?: boolean;
-    currentTurnMessageIds?: readonly string[]; semanticPlan?: SemanticTurnPlan }) => Promise<WhatsAppReplyPlan>;
+    currentTurnMessageIds?: readonly string[]; semanticPlan?: SemanticTurnPlan;
+    journeyAction?: JourneyAction }) => Promise<WhatsAppReplyPlan>;
   enrichCustomer?: EnrichCustomer;
   interpretTurn?: InterpretTurn;
   planSemanticTurn?: PlanSemanticTurn;
@@ -523,6 +525,14 @@ export async function processConversationTurn(input: {
     return "handoff_requested";
   }
 
+  const typingPresence = startTypingPresence({
+    provider: input.provider,
+    accountId: turn.accountId,
+    conversationId: turn.providerConversationId,
+    onFailure: (error) => console.warn("WhatsApp typing indicator failed", {
+      error: error instanceof Error ? error.name : "UnknownError",
+    }),
+  });
   try {
     let identity = turn.identity;
     let semanticInterpretation: SemanticTurnInterpretation | undefined;
@@ -725,8 +735,8 @@ export async function processConversationTurn(input: {
         });
         journeyValidationIssues = validation.issues.map((issue) => issue.code);
         if (validation.valid && (resetOnly
-          || activeJourney && !semanticPlannerControlsReply
-          || Boolean(guardedAgentReply))) {
+          || !input.agentOwnsConversation && activeJourney && !semanticPlannerControlsReply
+          || decision.action.type === "schedule_handoff")) {
           responsePlan = validatedReply;
           deliveredJourneyAction = resetOnly
             ? { type: "assisted", reason: "Reinício conversacional confirmado." }
@@ -757,6 +767,9 @@ export async function processConversationTurn(input: {
         responsePlan = await input.generateReply({ message: plan.consolidatedMessage, context,
           repairRequested: plan.repairRequested,
           currentTurnMessageIds: plan.messages.map((message) => message.id),
+          ...(input.agentOwnsConversation && candidateJourneyAction
+            ? { journeyAction: candidateJourneyAction }
+            : {}),
           ...(semanticPlannerControlsReply && semanticPlan ? { semanticPlan } : {}) });
         if (journeyRepository) {
           if (journeyStateBeforeDelivery) {
@@ -803,7 +816,7 @@ export async function processConversationTurn(input: {
           }
         }
         deliveredJourneyAction = journeyStateBeforeDelivery
-          ? { type: "assisted", reason: "Resposta entregue pelo gerador assistido." }
+          ? candidateJourneyAction ?? { type: "assisted", reason: "Resposta entregue pelo gerador assistido." }
           : undefined;
       } catch (error) {
         console.warn("Canonical WhatsApp reply generation failed", {
@@ -1015,6 +1028,7 @@ export async function processConversationTurn(input: {
       }
       if (reservation === "reserved") {
         try {
+          typingPresence.stop();
           await input.provider.sendText({
             accountId: turn.accountId,
             conversationId: turn.providerConversationId,
@@ -1078,6 +1092,7 @@ export async function processConversationTurn(input: {
       await ensureHumanOwnership(input.repository, turn.conversationId);
       if (reservation === "reserved") {
         try {
+          typingPresence.stop();
           await input.provider.sendText({
             accountId: turn.accountId,
             conversationId: turn.providerConversationId,
@@ -1115,6 +1130,7 @@ export async function processConversationTurn(input: {
       }
       if (reservation === "reserved") {
         try {
+          typingPresence.stop();
           await input.provider.sendText({ accountId: turn.accountId, conversationId: turn.providerConversationId,
             idempotencyKey, text });
           await input.repository.markOutboundSent({ idempotencyKey });
@@ -1151,5 +1167,7 @@ export async function processConversationTurn(input: {
   } catch (error) {
     await input.repository.releaseTurn({ conversationId: turn.conversationId, token, state: "failed" });
     throw error;
+  } finally {
+    typingPresence.stop();
   }
 }
