@@ -165,6 +165,16 @@ export const POST = handleCallback<WhatsAppTurnQueueMessage>(async (message, met
       ...(nextfitApiKey ? { enrichCustomer: createNextfitEnricher({ api: new NextfitClient(nextfitApiKey),
         store: repository }) } : {}),
       notifyHandoff }));
+    if (message.attempt === "watchdog") {
+      logProcessingEvent("info", {
+        event: result === "replied" || result === "handoff_requested"
+          ? "Pending revision watchdog processed"
+          : "Pending revision watchdog no-op",
+        eventId: metadata.messageId,
+        messageId: metadata.messageId,
+        result,
+      });
+    }
     logProcessingEvent("info", { event: "WhatsApp turn processing completed",
       eventId: metadata.messageId, messageId: metadata.messageId, result });
   } catch (error) {

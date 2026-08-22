@@ -3,7 +3,10 @@ import { after } from "next/server";
 import { NeonConversationRepository } from "@/lib/conversations/neon-repository";
 import { normalizeBrazilianPhoneNumber } from "@/lib/conversations/phone";
 import { adaptiveBatchDelaySeconds, shouldResumePendingHandoff } from "@/lib/conversations/turn-planning";
-import { enqueueWhatsAppTurn } from "@/lib/conversations/turn-queue";
+import {
+  enqueueWhatsAppTurn,
+  WHATSAPP_TURN_WATCHDOG_DELAY_SECONDS,
+} from "@/lib/conversations/turn-queue";
 import { logProcessingEvent } from "@/lib/observability/safe-log";
 import { enqueueTrainingTurn } from "@/lib/training/queue";
 import { TrainingRepository } from "@/lib/training/repository";
@@ -161,8 +164,17 @@ export async function POST(request: Request) {
     if (queuedForAgent) {
       const persistedDelaySeconds = Math.max(0,
         Math.ceil((inbound.processAt.getTime() - Date.now()) / 1000));
-      await enqueueWhatsAppTurn({ conversationId: inbound.identity.conversationId,
-        observedRevision: inbound.revision }, persistedDelaySeconds);
+      const queueMessage = { conversationId: inbound.identity.conversationId,
+        observedRevision: inbound.revision };
+      // The primary event handles the normal quiet window. A separately keyed
+      // sentinel makes a persisted inbound self-healing if that event is ever
+      // delayed or lost; acquisition remains transactional, so it is a no-op
+      // after a successful primary response.
+      await Promise.all([
+        enqueueWhatsAppTurn({ ...queueMessage, attempt: "primary" }, persistedDelaySeconds),
+        enqueueWhatsAppTurn({ ...queueMessage, attempt: "watchdog" },
+          Math.max(WHATSAPP_TURN_WATCHDOG_DELAY_SECONDS, persistedDelaySeconds)),
+      ]);
       if (inbound.inserted) {
         after(async () => {
           try {

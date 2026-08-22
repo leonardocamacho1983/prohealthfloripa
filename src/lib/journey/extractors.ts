@@ -44,7 +44,7 @@ export type ServiceSelectionChange = {
   rejectedServices: MassageServiceName[];
 };
 
-const SELECTION_VERB = /\b(?:quero|queria|gostaria|vou\s+de|pode\s+ser|vamos\s+com|seguir\s+com|agendar|marcar)\b/g;
+const SELECTION_VERB = /\b(?:quero|queria|gostaria|prefiro|escolho|fico\s+com|vou\s+de|pode\s+ser|vamos\s+com|seguir\s+com|agendar|marcar|gostei(?:\s+da\s+ideia)?(?:\s+de|\s+da)?)\b/g;
 const SERVICE_MENTION = /\b(relaxante|miofascial|miofacial|liberacao\s+miofascial)\b/g;
 
 function canonicalMassageService(value: string): MassageServiceName {

@@ -28,6 +28,13 @@ test("semantic evidence maps free-form localized discomfort into the journey wit
   assert.equal("rawComplaint" in state, false);
 });
 
+test("a natural positive reaction selects the named massage", () => {
+  assert.deepEqual(
+    extractServiceSelectionChange("Gostei da ideia da massagem relaxante"),
+    { selectedService: "Relaxante", rejectedServices: [] },
+  );
+});
+
 test("low-confidence semantic evidence cannot steer a commercial recommendation", () => {
   const state = applySemanticJourneyEvidence(initialJourneyState(1), {
     intent: "other",

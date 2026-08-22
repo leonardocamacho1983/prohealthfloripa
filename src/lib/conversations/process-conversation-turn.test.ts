@@ -451,6 +451,55 @@ test("the final policy gate replaces clinical overreach from the conversational 
   assert.equal(repository.status, "active");
 });
 
+test("agent mode advances an explicit massage choice even when nudges follow and the model would regress", async () => {
+  const repository = new JourneyTurnRepository([
+    "Gostei da ideia da massagem relaxante",
+    "Oi",
+    "Ta ai?",
+  ]);
+  repository.messages.unshift({
+    id: "recommendation",
+    conversationId: "conversation",
+    direction: "outbound",
+    role: "assistant",
+    content: "Para uma tensão localizada, a Massagem Miofascial costuma fazer mais sentido; se você também busca relaxar, a Massagem Relaxante pode ajudar. Qual delas faz mais sentido para você: Massagem Miofascial ou Massagem Relaxante?",
+    responseRevision: 0,
+    createdAt: new Date(-1_000),
+  });
+  const provider = new TurnProvider();
+  let generated = 0;
+
+  const result = await processConversationTurn({
+    conversationId: "conversation",
+    observedRevision: 3,
+    repository,
+    provider,
+    agentOwnsConversation: true,
+    journeyMode: "off",
+    semanticPlannerMode: "off",
+    generateReply: async () => {
+      generated += 1;
+      return {
+        messages: ["Oi! Massagem Relaxante é da categoria tradicional/clássica e custa R$ 270 no avulso."],
+        answeredTopics: ["service_price"],
+        needsClarification: false,
+        handoffRecommended: false,
+      };
+    },
+  });
+
+  assert.equal(result, "replied");
+  assert.equal(generated, 0);
+  assert.equal(provider.sent.length, 1);
+  assert.match(provider.sent[0] ?? "", /Massagem Relaxante/);
+  assert.match(provider.sent[0] ?? "", /uma hora completa/i);
+  assert.match(provider.sent[0] ?? "", /R\$ 270/);
+  assert.match(provider.sent[0] ?? "", /Qual dia/i);
+  assert.doesNotMatch(provider.sent[0] ?? "", /tradicional|clássica|banheira|Oi!/i);
+  assert.equal(repository.journeyState?.selectedService, "Relaxante");
+  assert.equal(repository.journeyState?.scheduling.status, "collecting");
+});
+
 test("a greeting after inactivity starts an episode that excludes the old symptom", async () => {
   const repository = new TurnRepository(["Oi bom dia", "Quero massagem de liberação", "Dor no ombro"]);
   repository.messages.unshift(

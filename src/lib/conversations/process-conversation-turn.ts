@@ -206,6 +206,28 @@ function composeJourneyReply(
   });
 }
 
+function requiredAgentProgressionAction(
+  action: JourneyAction,
+  state: ConversationJourneyState,
+): JourneyAction | undefined {
+  if (action.type === "ask_schedule") return action;
+  if (action.type !== "present_selected_service") return undefined;
+
+  // Optional offers must never interrupt an explicit service choice. Once the
+  // customer chooses, acknowledge it, send any missing core facts and collect
+  // the next scheduling field. Cross-sells can happen in a later, relevant turn.
+  const nextQuestion = !state.scheduling.dayText
+    ? "day" as const
+    : !state.scheduling.time
+      ? "time" as const
+      : undefined;
+  return {
+    ...action,
+    offerHotBath: false,
+    ...(nextQuestion ? { nextQuestion } : {}),
+  };
+}
+
 function composeResetReply(firstName?: string): WhatsAppReplyPlan {
   const acknowledgement = firstName ? `Fechado, ${firstName}.` : "Fechado.";
   return {
@@ -292,7 +314,11 @@ export async function processConversationTurn(input: {
   const processingStartedAt = Date.now();
   const resolvedJourneyMode = input.journeyMode ?? journeyEngineMode();
   const resolvedSemanticPlannerMode = input.semanticPlannerMode ?? semanticPlannerMode();
-  const journeyRepository = resolvedJourneyMode !== "off" && isJourneyCapableRepository(input.repository)
+  // The agent keeps ownership of natural conversation, but high-confidence
+  // progress (an explicit service choice or a missing schedule field) still
+  // needs durable state and must not disappear when either model fallback runs.
+  const journeyRepository = (resolvedJourneyMode !== "off" || input.agentOwnsConversation)
+    && isJourneyCapableRepository(input.repository)
     ? input.repository
     : undefined;
   const activeJourney = resolvedJourneyMode === "active" && Boolean(journeyRepository);
@@ -666,21 +692,36 @@ export async function processConversationTurn(input: {
             && customerRequestedAddress(activeCustomerText),
         });
       if (candidateReply) {
+        const guardedAgentAction = input.agentOwnsConversation
+          ? requiredAgentProgressionAction(decision.action, observedState)
+          : undefined;
+        const guardedAgentReply = guardedAgentAction
+          ? composeJourneyReply(guardedAgentAction)
+          : undefined;
+        const validatedReply = guardedAgentReply ?? candidateReply;
         const validation = validateResponsePolicy({
-          messages: candidateReply.messages,
+          messages: validatedReply.messages,
           previousAssistantMessages: priorAssistantMessages,
-          operationalActionAuthorized: decision.action.type === "schedule_handoff",
+          operationalActionAuthorized: (guardedAgentAction ?? decision.action).type === "schedule_handoff",
           addressRequested: customerRequestedAddress(activeCustomerText),
           routineDiscomfort: customerDescribesRoutineDiscomfort(rawTurnText),
           clinicalAdviceRequested: customerRequestedClinicalAdvice(rawTurnText),
         });
         journeyValidationIssues = validation.issues.map((issue) => issue.code);
-        if (activeJourney && (resetOnly || !semanticPlannerControlsReply) && validation.valid) {
-          responsePlan = candidateReply;
+        if (validation.valid && (activeJourney && (resetOnly || !semanticPlannerControlsReply)
+          || Boolean(guardedAgentReply))) {
+          responsePlan = validatedReply;
           deliveredJourneyAction = resetOnly
             ? { type: "assisted", reason: "Reinício conversacional confirmado." }
-            : decision.action;
+            : guardedAgentAction ?? decision.action;
           replySource = "deterministic_journey";
+          if (guardedAgentReply) {
+            logProcessingEvent("info", {
+              event: "Conversation progression enforced",
+              conversationId: turn.conversationId,
+              result: `revision:${turn.revision};action:${guardedAgentAction?.type ?? "none"}`,
+            });
+          }
         }
       }
       journeyPlanningMs = Date.now() - planningStartedAt;
