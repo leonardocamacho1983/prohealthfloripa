@@ -18,7 +18,6 @@ import { detectHandoffConsent, detectHandoffRequest, HANDOFF_ACKNOWLEDGEMENT,
 import { buildHandoffSummary } from "../handoff/summary.ts";
 import type { HandoffStore } from "../handoff/types.ts";
 import type { WhatsAppProvider } from "../whatsapp/provider.ts";
-import { startTypingPresence } from "../whatsapp/typing-presence.ts";
 import { needsNextfitEnrichment } from "../nextfit/sync-customer.ts";
 import {
   isExplicitSchedulingAuthorization,
@@ -524,17 +523,6 @@ export async function processConversationTurn(input: {
     return "handoff_requested";
   }
 
-  const typingPresence = startTypingPresence({
-    provider: input.provider,
-    accountId: turn.accountId,
-    conversationId: turn.providerConversationId,
-    onFailure: (error) => {
-      console.warn("WhatsApp typing indicator failed", {
-        error: error instanceof Error ? error.name : "UnknownError",
-      });
-    },
-  });
-
   try {
     let identity = turn.identity;
     let semanticInterpretation: SemanticTurnInterpretation | undefined;
@@ -961,7 +949,6 @@ export async function processConversationTurn(input: {
     if ((input.preSendGraceMs ?? 0) > 0) {
       await new Promise((resolve) => setTimeout(resolve, input.preSendGraceMs));
     }
-    typingPresence.stop();
     if (replySource === "deterministic_journey"
       && deliveredJourneyAction?.type === "schedule_handoff"
       && journeyStateBeforeDelivery
@@ -1163,7 +1150,6 @@ export async function processConversationTurn(input: {
     await observeJourneyResult(result);
     return result;
   } catch (error) {
-    typingPresence.stop();
     await input.repository.releaseTurn({ conversationId: turn.conversationId, token, state: "failed" });
     throw error;
   }

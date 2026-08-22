@@ -329,16 +329,13 @@ test("closes automatically only after the customer authorizes the agent prompt",
   assert.equal(generated, 0);
 });
 
-test("a stalled typing indicator never delays generation or the customer reply", async () => {
+test("the durable worker does not restart typing presence during retries", async () => {
   const repository = new TurnRepository(["Quero massagem relaxante"]);
   const sent: string[] = [];
-  let typingSignal: AbortSignal | undefined;
+  let typingSignals = 0;
   const provider: WhatsAppProvider = {
     async sendText(input) { sent.push(input.text); },
-    async sendTypingIndicator({ signal }) {
-      typingSignal = signal;
-      await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
-    },
+    async sendTypingIndicator() { typingSignals += 1; },
   };
 
   const result = await processConversationTurn({ conversationId: "conversation", observedRevision: 1,
@@ -346,7 +343,7 @@ test("a stalled typing indicator never delays generation or the customer reply",
 
   assert.equal(result, "replied");
   assert.deepEqual(sent, ["A Massagem Relaxante custa R$ 270."]);
-  assert.equal(typingSignal?.aborted, true);
+  assert.equal(typingSignals, 0);
 });
 
 test("a greeting-only burst never invokes AI or revives an old topic", async () => {

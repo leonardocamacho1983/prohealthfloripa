@@ -1,4 +1,4 @@
-import { isStepCount, jsonSchema, Output, tool, ToolLoopAgent } from "ai";
+import { jsonSchema, NoOutputGeneratedError, Output, ToolLoopAgent } from "ai";
 
 import { getNextfitCatalogContextForMessage } from "../catalog/nextfit-catalog.ts";
 import { customerContextForModel, type CustomerContext } from "../customer-context/index.ts";
@@ -66,13 +66,6 @@ const outputSchema = jsonSchema<{
       },
     },
   },
-});
-
-const serviceInformationInput = jsonSchema<{ question: string }>({
-  type: "object",
-  additionalProperties: false,
-  required: ["question"],
-  properties: { question: { type: "string", minLength: 2, maxLength: 240 } },
 });
 
 function compactMessages(messages: readonly string[]): string[] {
@@ -156,15 +149,7 @@ REGRA FINAL DE PRIORIDADE
 - O conhecimento acima serve para responder perguntas e para recomendar serviços quando a própria pessoa perguntar como a ProHealth pode ajudar.
 - Depois que a pessoa escolher um serviço, pare de recomendar alternativas e avance para o agendamento.
 - Não mencione recovery, banheira, desconto ou serviço complementar se a pessoa não perguntou sobre isso explicitamente neste turno.`,
-    tools: {
-      getServiceInformation: tool({
-        description: "Obtém somente informações confirmadas da ProHealth sobre o serviço perguntado.",
-        inputSchema: serviceInformationInput,
-        execute: async ({ question }) => ({ confirmedInformation: buildProHealthInstructions(question) }),
-      }),
-    },
     output: Output.object({ schema: outputSchema }),
-    stopWhen: isStepCount(4),
     maxOutputTokens: 420,
     maxRetries: 0,
     providerOptions: gatewayProviderOptions({
@@ -173,10 +158,26 @@ REGRA FINAL DE PRIORIDADE
     }),
   });
 
-  const result = await agent.generate({
-    messages,
-    abortSignal: AbortSignal.timeout(12_000),
-  });
+  const generate = async (generationMessages: typeof messages, phase: "initial" | "policy_repair") => {
+    const result = await agent.generate({
+      messages: generationMessages,
+      abortSignal: AbortSignal.timeout(10_000),
+    });
+    try {
+      return { output: result.output };
+    } catch (error) {
+      if (NoOutputGeneratedError.isInstance(error)) {
+        console.error("ProHealth agent generated no structured output", {
+          phase,
+          finishReason: result.finishReason,
+          stepCount: result.steps.length,
+          stepFinishReasons: result.steps.map((step) => step.finishReason),
+        });
+      }
+      throw error;
+    }
+  };
+  const result = await generate(messages, "initial");
   const previousAssistantMessages = input.context.conversation.recentMessages
     .filter((message) => message.role === "assistant")
     .map((message) => message.content);
@@ -202,14 +203,11 @@ REGRA FINAL DE PRIORIDADE
   };
   let prepared = preparePlan(result.output);
   if (prepared.blockingIssues.length) {
-    const repairResult = await agent.generate({
-      messages: [...messages, {
+    const repairResult = await generate([...messages, {
         role: "system",
         content: `REVISÃO INTERNA: reescreva a resposta ao pedido original corrigindo somente estes problemas: ${prepared.blockingIssues
           .map((issue) => issue.code).join(", ")}. Preserve o contexto e a progressão da conversa, sem inventar operação.`,
-      }],
-      abortSignal: AbortSignal.timeout(12_000),
-    });
+      }], "policy_repair");
     prepared = preparePlan(repairResult.output);
   }
   const { progressedPlan, operationalHandoff, validation, blockingIssues } = prepared;
