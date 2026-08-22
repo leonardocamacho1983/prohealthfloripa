@@ -32,85 +32,18 @@ let runtimeSchemaPromise: Promise<void> | undefined;
 export function ensureConversationRuntimeSchema(): Promise<void> {
   if (!runtimeSchemaPromise) {
     const sql = getDatabase();
-    runtimeSchemaPromise = sql.transaction((tx) => [
-      tx`ALTER TABLE conversations ADD COLUMN IF NOT EXISTS provider_account_id text,
-        ADD COLUMN IF NOT EXISTS provider_conversation_id text, ADD COLUMN IF NOT EXISTS handoff_reason text,
-        ADD COLUMN IF NOT EXISTS handoff_source text, ADD COLUMN IF NOT EXISTS handoff_requested_at timestamptz,
-        ADD COLUMN IF NOT EXISTS human_started_at timestamptz, ADD COLUMN IF NOT EXISTS human_expires_at timestamptz,
-        ADD COLUMN IF NOT EXISTS human_last_viewed_at timestamptz, ADD COLUMN IF NOT EXISTS closed_at timestamptz,
-        ADD COLUMN IF NOT EXISTS inbound_revision bigint NOT NULL DEFAULT 0,
-        ADD COLUMN IF NOT EXISTS processed_revision bigint NOT NULL DEFAULT 0,
-        ADD COLUMN IF NOT EXISTS next_process_at timestamptz,
-        ADD COLUMN IF NOT EXISTS batch_started_at timestamptz,
-        ADD COLUMN IF NOT EXISTS processing_token text,
-        ADD COLUMN IF NOT EXISTS processing_revision bigint,
-        ADD COLUMN IF NOT EXISTS processing_lease_until timestamptz`,
-      tx`ALTER TABLE messages ADD COLUMN IF NOT EXISTS input_revision bigint,
-        ADD COLUMN IF NOT EXISTS response_revision bigint,
-        ADD COLUMN IF NOT EXISTS bubble_index integer,
-        ADD COLUMN IF NOT EXISTS idempotency_key text,
-        ADD COLUMN IF NOT EXISTS delivery_status text NOT NULL DEFAULT 'sent',
-        ADD COLUMN IF NOT EXISTS sent_at timestamptz,
-        ADD COLUMN IF NOT EXISTS delivery_attempts integer NOT NULL DEFAULT 0`,
-      tx`DO $$
-        BEGIN
-          IF NOT EXISTS (
-            SELECT 1 FROM pg_constraint
-            WHERE conname='messages_inbound_input_revision_required'
-              AND conrelid='messages'::regclass
-          ) THEN
-            ALTER TABLE messages ADD CONSTRAINT messages_inbound_input_revision_required
-              CHECK (direction <> 'inbound' OR input_revision IS NOT NULL) NOT VALID;
-          END IF;
-        END
-      $$`,
-      tx`DROP INDEX IF EXISTS conversations_one_active_per_contact`,
-      tx`CREATE UNIQUE INDEX IF NOT EXISTS conversations_one_open_per_contact ON conversations(contact_id)
-        WHERE status IN ('active','human_requested','human_active')`,
-      tx`CREATE INDEX IF NOT EXISTS conversations_handoff_queue_idx ON conversations(status, handoff_requested_at DESC)
-        WHERE status IN ('human_requested','human_active')`,
-      tx`CREATE UNIQUE INDEX IF NOT EXISTS messages_idempotency_key_unique ON messages(idempotency_key)
-        WHERE idempotency_key IS NOT NULL`,
-      tx`CREATE INDEX IF NOT EXISTS messages_conversation_input_revision_idx ON messages(conversation_id, input_revision)
-        WHERE direction='inbound'`,
-      tx`CREATE TABLE IF NOT EXISTS conversation_turns (
-        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-        revision bigint NOT NULL,
-        state text NOT NULL DEFAULT 'processing',
-        inbound_count integer NOT NULL DEFAULT 0,
-        analysis jsonb, response_plan jsonb,
-        started_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz,
-        created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
-        UNIQUE (conversation_id, revision))`,
-      tx`CREATE INDEX IF NOT EXISTS conversation_turns_state_idx ON conversation_turns(state, updated_at DESC)`,
-      tx`CREATE TABLE IF NOT EXISTS conversation_journey_states (
-        conversation_id uuid PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
-        schema_version integer NOT NULL DEFAULT 1 CHECK (schema_version > 0),
-        stage text NOT NULL DEFAULT 'discovery'
-          CHECK (stage IN ('discovery','recommendation','service_selected','collecting_schedule',
-            'ready_for_handoff','human_handoff','completed')),
-        goals jsonb NOT NULL DEFAULT '[]'::jsonb,
-        latest_goals jsonb NOT NULL DEFAULT '[]'::jsonb,
-        service_family text,
-        recommended_services jsonb NOT NULL DEFAULT '[]'::jsonb,
-        selected_service text,
-        facts_sent jsonb NOT NULL DEFAULT '[]'::jsonb,
-        offers jsonb NOT NULL DEFAULT '{}'::jsonb,
-        scheduling jsonb NOT NULL DEFAULT '{"status":"not_started"}'::jsonb,
-        dialogue jsonb NOT NULL DEFAULT '{"safetyStatus":"not_asked"}'::jsonb,
-        active_pilates boolean NOT NULL DEFAULT false,
-        last_action text,
-        updated_from_revision bigint NOT NULL DEFAULT 0 CHECK (updated_from_revision >= 0),
-        created_at timestamptz NOT NULL DEFAULT now(),
-        updated_at timestamptz NOT NULL DEFAULT now())`,
-      tx`ALTER TABLE conversation_journey_states
-        ADD COLUMN IF NOT EXISTS latest_goals jsonb NOT NULL DEFAULT '[]'::jsonb`,
-      tx`ALTER TABLE conversation_journey_states
-        ADD COLUMN IF NOT EXISTS dialogue jsonb NOT NULL DEFAULT '{"safetyStatus":"not_asked"}'::jsonb`,
-      tx`CREATE INDEX IF NOT EXISTS conversation_journey_states_stage_updated_idx
-        ON conversation_journey_states(stage, updated_at DESC)`,
-    ]).then(() => undefined).catch((error) => { runtimeSchemaPromise = undefined; throw error; });
+    // Schema changes belong to versioned migrations. Running ALTER/CREATE from
+    // every serverless cold start caused DDL lock contention in the reply path.
+    runtimeSchemaPromise = sql`SELECT to_regclass('conversation_turns') AS conversation_turns,
+        to_regclass('conversation_journey_states') AS conversation_journey_states`
+      .then((rows) => {
+        const row = (rows as Array<{ conversation_turns: string | null;
+          conversation_journey_states: string | null }>)[0];
+        if (!row?.conversation_turns || !row.conversation_journey_states) {
+          throw new Error("Conversation database migrations are incomplete");
+        }
+      })
+      .catch((error) => { runtimeSchemaPromise = undefined; throw error; });
   }
   return runtimeSchemaPromise;
 }
@@ -763,21 +696,66 @@ export class NeonConversationRepository implements ConversationRepository, Conve
         id: string; conversation_id: string; provider_message_id: string | null;
         direction: "inbound" | "outbound"; role: "user" | "assistant" | "system"; content: string;
         created_at: Date; input_revision: string | number | null; response_revision: string | number | null }>;
-    await sql`INSERT INTO conversation_turns (conversation_id, revision, state, inbound_count)
+    const turnRows = await sql`INSERT INTO conversation_turns (conversation_id, revision, state, inbound_count)
       VALUES (${input.conversationId}, ${revision}, 'processing', ${messageRows.length})
       ON CONFLICT (conversation_id, revision) DO UPDATE SET state='processing', inbound_count=EXCLUDED.inbound_count,
-        started_at=now(), completed_at=NULL, updated_at=now()`;
+        started_at=now(), completed_at=NULL, updated_at=now()
+      RETURNING response_plan` as Array<{ response_plan: unknown | null }>;
     const identity: ConversationIdentity = { contactId: acquired.contact_id, conversationId: acquired.id,
       relationshipStatus: identityRow.relationship_status,
       ...(identityRow.first_name ? { firstName: identityRow.first_name } : {}) };
     return { kind: "acquired", turn: { conversationId: acquired.id, revision, processedRevision,
       phoneNumber: identityRow.phone_number, accountId: acquired.provider_account_id,
       providerConversationId: acquired.provider_conversation_id, identity,
+      ...(turnRows[0]?.response_plan !== null && turnRows[0]?.response_plan !== undefined
+        ? { persistedResponsePlan: turnRows[0].response_plan }
+        : {}),
       messages: messageRows.map((row) => ({ id: row.id, conversationId: row.conversation_id,
         ...(row.provider_message_id ? { providerMessageId: row.provider_message_id } : {}),
         direction: row.direction, role: row.role, content: row.content, createdAt: new Date(row.created_at),
         ...(row.input_revision !== null ? { inputRevision: Number(row.input_revision) } : {}),
         ...(row.response_revision !== null ? { responseRevision: Number(row.response_revision) } : {}) })) } };
+  }
+
+  async persistResponsePlan(input: { conversationId: string; revision: number; token: string;
+    responsePlan: unknown }): Promise<{ kind: "persisted"; responsePlan: unknown } | { kind: "stale" }> {
+    const sql = getDatabase();
+    const serialized = JSON.stringify(input.responsePlan);
+    const rows = await sql`WITH current AS (
+      SELECT id FROM conversations WHERE id=${input.conversationId} AND status='active'
+        AND inbound_revision=${input.revision} AND processing_revision=${input.revision}
+        AND processing_token=${input.token} AND processing_lease_until > now()
+    )
+    UPDATE conversation_turns turn SET response_plan=COALESCE(turn.response_plan, ${serialized}::jsonb),
+      updated_at=now()
+    FROM current
+    WHERE turn.conversation_id=current.id AND turn.revision=${input.revision}
+    RETURNING turn.response_plan` as Array<{ response_plan: unknown }>;
+    const row = rows[0];
+    return row ? { kind: "persisted", responsePlan: row.response_plan } : { kind: "stale" };
+  }
+
+  async listPendingOutboundDeliveries(input: { conversationId: string; revision: number }) {
+    const sql = getDatabase();
+    const rows = await sql`SELECT c.provider_account_id, c.provider_conversation_id,
+        m.idempotency_key, m.content
+      FROM conversations c JOIN messages m ON m.conversation_id=c.id
+      WHERE c.id=${input.conversationId} AND m.response_revision=${input.revision}
+        AND m.direction='outbound' AND m.delivery_status IN ('pending','failed')
+        AND m.idempotency_key IS NOT NULL
+        AND c.provider_account_id IS NOT NULL AND c.provider_conversation_id IS NOT NULL
+      ORDER BY m.bubble_index ASC NULLS LAST, m.created_at ASC, m.id ASC` as Array<{
+        provider_account_id: string;
+        provider_conversation_id: string;
+        idempotency_key: string;
+        content: string;
+      }>;
+    return rows.map((row) => ({
+      accountId: row.provider_account_id,
+      providerConversationId: row.provider_conversation_id,
+      idempotencyKey: row.idempotency_key,
+      content: row.content,
+    }));
   }
 
   async reserveOutbound(input: { conversationId: string; revision: number; token: string; bubbleIndex: number;
@@ -830,7 +808,8 @@ export class NeonConversationRepository implements ConversationRepository, Conve
     if (!rows[0]) return false;
     await sql`UPDATE conversation_turns SET state=${input.state},
       analysis=${input.analysis === undefined ? null : JSON.stringify(input.analysis)}::jsonb,
-      response_plan=${input.responsePlan === undefined ? null : JSON.stringify(input.responsePlan)}::jsonb,
+      response_plan=COALESCE(response_plan,
+        ${input.responsePlan === undefined ? null : JSON.stringify(input.responsePlan)}::jsonb),
       completed_at=now(), updated_at=now()
       WHERE conversation_id=${input.conversationId} AND revision=${input.revision}`;
     return true;
@@ -854,7 +833,7 @@ export class NeonConversationRepository implements ConversationRepository, Conve
       FOR UPDATE
     ), turn_completed AS (
       UPDATE conversation_turns t SET state='replied', analysis=${analysis}::jsonb,
-        response_plan=${responsePlan}::jsonb, completed_at=now(), updated_at=now()
+        response_plan=COALESCE(t.response_plan, ${responsePlan}::jsonb), completed_at=now(), updated_at=now()
       FROM eligible e WHERE t.conversation_id=e.id AND t.revision=${input.revision}
       RETURNING t.conversation_id
     ), conversation_closed AS (
@@ -1036,7 +1015,7 @@ export class NeonConversationRepository implements ConversationRepository, Conve
       RETURNING conversation_id
     ), turn_completed AS (
       UPDATE conversation_turns t SET state='replied', analysis=${analysis}::jsonb,
-        response_plan=${responsePlan}::jsonb, completed_at=now(), updated_at=now()
+        response_plan=COALESCE(t.response_plan, ${responsePlan}::jsonb), completed_at=now(), updated_at=now()
       FROM journey_saved j
       WHERE t.conversation_id=j.conversation_id AND t.revision=${input.revision}
       RETURNING t.conversation_id
@@ -1119,7 +1098,7 @@ export class NeonConversationRepository implements ConversationRepository, Conve
       RETURNING conversation_id
     ), turn_completed AS (
       UPDATE conversation_turns t SET state='handoff', analysis=${analysis}::jsonb,
-        response_plan=${responsePlan}::jsonb, completed_at=now(), updated_at=now()
+        response_plan=COALESCE(t.response_plan, ${responsePlan}::jsonb), completed_at=now(), updated_at=now()
       FROM journey_saved j
       WHERE t.conversation_id=j.conversation_id AND t.revision=${input.revision}
       RETURNING t.conversation_id

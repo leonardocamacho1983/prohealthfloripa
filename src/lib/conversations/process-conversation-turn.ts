@@ -88,6 +88,30 @@ export class EmptyTurnInvariantError extends Error {
   }
 }
 
+function persistedWhatsAppReplyPlan(value: unknown): WhatsAppReplyPlan | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const candidate = value as Partial<WhatsAppReplyPlan>;
+  if (!Array.isArray(candidate.messages) || candidate.messages.length === 0
+    || candidate.messages.some((message) => typeof message !== "string" || !message.trim())
+    || !Array.isArray(candidate.answeredTopics)
+    || candidate.answeredTopics.some((topic) => typeof topic !== "string")
+    || typeof candidate.needsClarification !== "boolean"
+    || typeof candidate.handoffRecommended !== "boolean") return undefined;
+  return candidate as WhatsAppReplyPlan;
+}
+
+type PersistedTurnExecution = {
+  replySource?: "social" | "model" | "deterministic_journey";
+  deliveredJourneyAction?: JourneyAction;
+};
+
+function persistedTurnExecution(value: unknown): PersistedTurnExecution | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const execution = (value as { _execution?: unknown })._execution;
+  if (!execution || typeof execution !== "object") return undefined;
+  return execution as PersistedTurnExecution;
+}
+
 function normalizeReplyBubble(message: string): string {
   return message
     .normalize("NFKC")
@@ -571,13 +595,13 @@ export async function processConversationTurn(input: {
     const previousMessage = activeMessages.filter((message) => !currentIds.has(message.id)).at(-1);
     const closureConsent = !input.agentOwnsConversation && previousMessage?.role === "assistant"
       && isClosureConsent(rawTurnText, previousMessage.content);
-    let generationFailed = false;
-    let responsePlan: WhatsAppReplyPlan | undefined;
+    let responsePlan = persistedWhatsAppReplyPlan(turn.persistedResponsePlan);
+    const persistedExecution = persistedTurnExecution(turn.persistedResponsePlan);
     let journeyStateBeforeDelivery: ConversationJourneyState | undefined;
     let candidateJourneyAction: JourneyAction | undefined;
-    let deliveredJourneyAction: JourneyAction | undefined;
+    let deliveredJourneyAction: JourneyAction | undefined = persistedExecution?.deliveredJourneyAction;
     let journeyValidationIssues: string[] = [];
-    let replySource: "social" | "model" | "deterministic_journey" = "model";
+    let replySource: "social" | "model" | "deterministic_journey" = persistedExecution?.replySource ?? "model";
     let journeyPlanningMs: number | undefined;
     let semanticPlan: SemanticTurnPlan | undefined;
     let semanticPlanIssues: string[] = [];
@@ -684,6 +708,10 @@ export async function processConversationTurn(input: {
       }
       journeyStateBeforeDelivery = observedState;
       candidateJourneyAction = decision.action;
+      if (responsePlan?.handoffValidated === true && decision.action.type === "schedule_handoff") {
+        deliveredJourneyAction = decision.action;
+        replySource = "deterministic_journey";
+      }
       const candidateReply = resetOnly
         ? composeResetReply(context.identity.firstName)
         : composeJourneyReply(decision.action, {
@@ -691,7 +719,7 @@ export async function processConversationTurn(input: {
             && !observedState.dialogue.addressSent
             && customerRequestedAddress(activeCustomerText),
         });
-      if (candidateReply) {
+      if (!responsePlan && candidateReply) {
         const guardedAgentAction = input.agentOwnsConversation
           ? requiredAgentProgressionAction(decision.action, observedState)
           : undefined;
@@ -708,7 +736,8 @@ export async function processConversationTurn(input: {
           clinicalAdviceRequested: customerRequestedClinicalAdvice(rawTurnText),
         });
         journeyValidationIssues = validation.issues.map((issue) => issue.code);
-        if (validation.valid && (activeJourney && (resetOnly || !semanticPlannerControlsReply)
+        if (validation.valid && (resetOnly
+          || activeJourney && !semanticPlannerControlsReply
           || Boolean(guardedAgentReply))) {
           responsePlan = validatedReply;
           deliveredJourneyAction = resetOnly
@@ -727,11 +756,11 @@ export async function processConversationTurn(input: {
       journeyPlanningMs = Date.now() - planningStartedAt;
     }
 
-    if (closureConsent) {
+    if (!responsePlan && closureConsent) {
       responsePlan = { messages: [AUTOMATIC_CLOSURE_CONFIRMATION],
         answeredTopics: ["closure_consent"], needsClarification: false, handoffRecommended: false };
       replySource = "social";
-    } else if (socialKind) {
+    } else if (!responsePlan && socialKind) {
       responsePlan = { messages: [buildSocialReply(socialKind, context.identity.firstName, plan.greeting)],
         answeredTopics: [socialKind], needsClarification: false, handoffRecommended: false };
       replySource = "social";
@@ -790,19 +819,10 @@ export async function processConversationTurn(input: {
           ? { type: "assisted", reason: "Resposta entregue pelo gerador assistido." }
           : undefined;
       } catch (error) {
-        generationFailed = true;
-        console.warn("WhatsApp reply generation exhausted fallbacks", {
+        console.warn("Canonical WhatsApp reply generation failed", {
           error: error instanceof Error ? error.name : "UnknownError",
         });
-        responsePlan = {
-          messages: [HANDOFF_ACKNOWLEDGEMENT],
-          answeredTopics: [],
-          needsClarification: false,
-          handoffRecommended: true,
-        };
-        deliveredJourneyAction = journeyStateBeforeDelivery
-          ? { type: "assisted", reason: "Falha do gerador assistido." }
-          : undefined;
+        throw error;
       }
     }
     if (!responsePlan) throw new Error("Missing response plan");
@@ -828,35 +848,14 @@ export async function processConversationTurn(input: {
       ...journeyValidationIssues,
       ...finalValidation.issues.map((issue) => issue.code),
     ])];
-    if (!closureConsent && !socialKind
-      && finalBlockingIssues.some((issue) => issue.code === "unnecessary_clinical_screen")
-      && customerDescribesRoutineDiscomfort(rawTurnText)) {
-      responsePlan = {
-        ...composeDeterministicReply({
-          kind: "integrated_recommendation",
-          goal: "localized_tension",
-        }),
-        generationMode: "deterministic_fallback",
-      };
-      logProcessingEvent("info", {
-        event: "Unsafe clinical fallback replaced",
-        conversationId: turn.conversationId,
-        result: `revision:${turn.revision};issues:${finalBlockingIssues.map((issue) => issue.code).join(",")}`,
-      });
-    } else if (!closureConsent && !socialKind && finalBlockingIssues.length > 0) {
-      generationFailed = true;
-      responsePlan = {
-        messages: [HANDOFF_ACKNOWLEDGEMENT],
-        answeredTopics: [],
-        needsClarification: false,
-        handoffRecommended: true,
-        handoffValidated: true,
-      };
+    if (!closureConsent && !socialKind && finalBlockingIssues.length > 0) {
       logProcessingEvent("warn", {
-        event: "Fallback response blocked by final policy gate",
+        event: "Canonical response blocked by final policy gate",
         conversationId: turn.conversationId,
         result: `revision:${turn.revision};issues:${finalBlockingIssues.map((issue) => issue.code).join(",")}`,
       });
+      throw new Error(`Canonical response policy violation: ${finalBlockingIssues
+        .map((issue) => issue.code).join(",")}`);
     }
     if (!socialKind && !input.agentOwnsConversation && plan.greeting
       && !hasAssistantGreetingAcknowledgement(priorAssistantMessages)) {
@@ -868,7 +867,7 @@ export async function processConversationTurn(input: {
       };
     }
     const preparedMessages = prepareReplyMessages(responsePlan.messages);
-    const messages = preparedMessages.messages.map(qualifyMassageServiceNames);
+    let messages = preparedMessages.messages.map(qualifyMassageServiceNames);
     if (preparedMessages.duplicateCount > 0) {
       logProcessingEvent("info", {
         event: "Duplicate AI reply bubble dropped",
@@ -877,6 +876,30 @@ export async function processConversationTurn(input: {
       });
     }
     if (!messages.length) throw new Error("Empty response plan");
+    responsePlan = { ...responsePlan, messages };
+    if (input.repository.persistResponsePlan) {
+      const canonicalDraft = {
+        ...responsePlan,
+        _execution: {
+          replySource,
+          ...(deliveredJourneyAction ? { deliveredJourneyAction } : {}),
+        },
+      };
+      const persisted = await input.repository.persistResponsePlan({
+        conversationId: turn.conversationId,
+        revision: turn.revision,
+        token,
+        responsePlan: canonicalDraft,
+      });
+      if (persisted.kind === "stale") {
+        await input.repository.releaseTurn({ conversationId: turn.conversationId, token, state: "stale" });
+        return "stale";
+      }
+      const canonicalPlan = persistedWhatsAppReplyPlan(persisted.responsePlan);
+      if (!canonicalPlan) throw new Error("Persisted canonical response plan is invalid");
+      responsePlan = canonicalPlan;
+      messages = canonicalPlan.messages;
+    }
     const deliveredJourneyState = journeyStateBeforeDelivery && deliveredJourneyAction
       ? applyDeliveredJourneyOutcome(journeyStateBeforeDelivery, {
         action: deliveredJourneyAction,
@@ -1039,17 +1062,13 @@ export async function processConversationTurn(input: {
     }
     const locallyValidatedHandoff = responsePlan.handoffRecommended
       && responsePlan.handoffValidated === true;
-    if (generationFailed || locallyValidatedHandoff) {
-      const reason = generationFailed
-        ? "O atendimento automático encontrou uma instabilidade ao preparar a resposta."
-        : responsePlan.operationalAction?.type === "request_schedule_confirmation"
+    if (locallyValidatedHandoff) {
+      const reason = responsePlan.operationalAction?.type === "request_schedule_confirmation"
           ? `Cliente autorizou a equipe a verificar ${responsePlan.operationalAction.service}, ${responsePlan.operationalAction.day}, ${responsePlan.operationalAction.time} na agenda oficial.`
           : "Uma parte do pedido precisa de continuidade com a equipe.";
       const history = await input.repository.getRecentMessages(turn.conversationId, 12);
       const summary = buildHandoffSummary(history, reason);
-      const source = generationFailed
-        ? "system_failure" as const
-        : responsePlan.operationalAction?.type === "request_schedule_confirmation"
+      const source = responsePlan.operationalAction?.type === "request_schedule_confirmation"
           ? "customer" as const
           : "safety_rule" as const;
       const idempotencyKey = `zernio-turn-${turn.conversationId}-${turn.revision}-0`;

@@ -1,14 +1,8 @@
 import { handleCallback } from "@vercel/queue";
 import { randomUUID } from "node:crypto";
 
-import { generateWhatsAppReplyPlan } from "@/lib/ai/generate-whatsapp-reply";
-import { summarizeAiError } from "@/lib/ai/error-summary";
 import { hasAiGatewayCredential } from "@/lib/ai/gateway-auth";
-import { proHealthAgentMode } from "@/lib/ai/prohealth-agent-mode";
 import { generateProHealthAgentReplyPlan } from "@/lib/ai/prohealth-whatsapp-agent";
-import { generateReplyWithFallback } from "@/lib/ai/resilient-reply-generator";
-import { interpretSemanticTurn } from "@/lib/ai/semantic-turn-interpreter";
-import { planSemanticTurn } from "@/lib/ai/semantic-turn-planner";
 import { NeonConversationRepository } from "@/lib/conversations/neon-repository";
 import {
   EmptyTurnInvariantError,
@@ -18,6 +12,7 @@ import {
 import { isRetryableTurnStateError, queueTurnRetryDirective,
   requireSettledQueueTurn } from "@/lib/conversations/queue-turn-retry";
 import type { WhatsAppTurnQueueMessage } from "@/lib/conversations/turn-queue";
+import { recoverPendingOutbounds } from "@/lib/conversations/recover-pending-outbounds";
 import { HANDOFF_ACKNOWLEDGEMENT } from "@/lib/handoff/detection";
 import { buildHandoffSummary } from "@/lib/handoff/summary";
 import { recordOperationalMetric } from "@/lib/metrics/repository";
@@ -136,45 +131,23 @@ export const POST = handleCallback<WhatsAppTurnQueueMessage>(async (message, met
   }
   try {
     const nextfitApiKey = process.env.NEXTFIT_API_KEY;
-    const agentActive = proHealthAgentMode() === "active";
-    const generateReply = agentActive
-      ? (input: Parameters<typeof generateProHealthAgentReplyPlan>[0]) => generateReplyWithFallback({
-        input,
-        primary: generateProHealthAgentReplyPlan,
-        fallback: generateWhatsAppReplyPlan,
-        onPrimaryFailure: (error) => {
-          console.warn("ProHealth agent generation failed; using conversational fallback", {
-            error: summarizeAiError(error),
-          });
-        },
-      })
-      : generateWhatsAppReplyPlan;
+    await recoverPendingOutbounds({
+      conversationId: message.conversationId,
+      revision: message.observedRevision,
+      repository,
+      provider,
+    });
     const result = requireSettledQueueTurn(await processConversationTurn({ conversationId: message.conversationId,
       observedRevision: message.observedRevision, repository, provider,
-      generateReply,
-      ...(agentActive ? {
-        agentOwnsConversation: true,
-        journeyMode: "off" as const,
-        semanticPlannerMode: "off" as const,
-      } : {
-        interpretTurn: interpretSemanticTurn,
-        planSemanticTurn,
-      }),
+      generateReply: generateProHealthAgentReplyPlan,
+      agentOwnsConversation: true,
+      journeyMode: "off" as const,
+      semanticPlannerMode: "off" as const,
       preSendGraceMs: 300,
       observeJourney: recordJourneyTurn,
       ...(nextfitApiKey ? { enrichCustomer: createNextfitEnricher({ api: new NextfitClient(nextfitApiKey),
         store: repository }) } : {}),
       notifyHandoff }));
-    if (message.attempt === "watchdog") {
-      logProcessingEvent("info", {
-        event: result === "replied" || result === "handoff_requested"
-          ? "Pending revision watchdog processed"
-          : "Pending revision watchdog no-op",
-        eventId: metadata.messageId,
-        messageId: metadata.messageId,
-        result,
-      });
-    }
     logProcessingEvent("info", { event: "WhatsApp turn processing completed",
       eventId: metadata.messageId, messageId: metadata.messageId, result });
   } catch (error) {

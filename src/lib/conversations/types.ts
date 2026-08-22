@@ -79,6 +79,7 @@ export type PendingConversationTurn = {
   providerConversationId: string;
   identity: ConversationIdentity;
   messages: ConversationMessage[];
+  persistedResponsePlan?: unknown;
 };
 
 export type TurnAcquisition =
@@ -86,10 +87,20 @@ export type TurnAcquisition =
   | { kind: "stale" | "not_due" | "busy" | "human" | "missing" | "complete" };
 
 export type OutboundReservation = "reserved" | "already_sent" | "stale";
+export type PendingOutboundDelivery = {
+  accountId: string;
+  providerConversationId: string;
+  idempotencyKey: string;
+  content: string;
+};
 export type TurnCompletionState = "replied" | "suppressed" | "handoff" | "stale" | "failed";
 
 export interface ConversationTurnRepository extends ConversationRepository {
   acquireTurn(input: { conversationId: string; observedRevision: number; token: string; leaseSeconds: number }): Promise<TurnAcquisition>;
+  persistResponsePlan?(input: { conversationId: string; revision: number; token: string;
+    responsePlan: unknown }): Promise<{ kind: "persisted"; responsePlan: unknown } | { kind: "stale" }>;
+  listPendingOutboundDeliveries?(input: { conversationId: string;
+    revision: number }): Promise<PendingOutboundDelivery[]>;
   reserveOutbound(input: { conversationId: string; revision: number; token: string; bubbleIndex: number; content: string; idempotencyKey: string }): Promise<OutboundReservation>;
   markOutboundSent(input: { idempotencyKey: string }): Promise<void>;
   markOutboundFailed(input: { idempotencyKey: string }): Promise<void>;

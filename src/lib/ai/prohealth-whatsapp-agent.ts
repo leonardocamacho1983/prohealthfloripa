@@ -4,7 +4,6 @@ import { getNextfitCatalogContextForMessage } from "../catalog/nextfit-catalog.t
 import { customerContextForModel, type CustomerContext } from "../customer-context/index.ts";
 import { HANDOFF_ACKNOWLEDGEMENT } from "../handoff/detection.ts";
 import { buildProHealthInstructions } from "../knowledge/prohealth-context.ts";
-import { composeDeterministicReply } from "./deterministic-reply-composer.ts";
 import type { WhatsAppReplyPlan } from "./reply-generation-fallback.ts";
 import { gatewayProviderOptions, whatsappModelRouting } from "./gateway-routing.ts";
 import { prepareWhatsAppModelMessages } from "./generate-whatsapp-reply.ts";
@@ -178,36 +177,44 @@ REGRA FINAL DE PRIORIDADE
     messages,
     abortSignal: AbortSignal.timeout(12_000),
   });
-  const output = result.output;
-  const operationalHandoff = Boolean(output.operationalAction?.customerAuthorized);
-  const initialReplyMessages = operationalHandoff
-    ? [HANDOFF_ACKNOWLEDGEMENT]
-    : compactMessages(output.messages);
-  const progressedPlan = operationalHandoff
-    ? { ...output, messages: initialReplyMessages }
-    : enforceProHealthConversationProgression({ ...output, messages: initialReplyMessages });
-  const replyMessages = progressedPlan.messages;
-  if (!replyMessages.length) throw new Error("ProHealth agent returned no usable message");
   const previousAssistantMessages = input.context.conversation.recentMessages
     .filter((message) => message.role === "assistant")
     .map((message) => message.content);
-  const validation = validateResponsePolicy({
-    messages: replyMessages,
-    previousAssistantMessages,
-    operationalActionAuthorized: operationalHandoff,
-    addressRequested: customerRequestedAddress(`${conversationText}\n${input.message}`),
-    routineDiscomfort: customerDescribesRoutineDiscomfort(input.message),
-    clinicalAdviceRequested: customerRequestedClinicalAdvice(input.message),
-  });
-  const blockingIssues = blockingAgentPolicyIssues(validation);
+  const preparePlan = (output: typeof result.output) => {
+    const operationalHandoff = Boolean(output.operationalAction?.customerAuthorized);
+    const initialReplyMessages = operationalHandoff
+      ? [HANDOFF_ACKNOWLEDGEMENT]
+      : compactMessages(output.messages);
+    const progressedPlan = operationalHandoff
+      ? { ...output, messages: initialReplyMessages }
+      : enforceProHealthConversationProgression({ ...output, messages: initialReplyMessages });
+    if (!progressedPlan.messages.length) throw new Error("ProHealth agent returned no usable message");
+    const validation = validateResponsePolicy({
+      messages: progressedPlan.messages,
+      previousAssistantMessages,
+      operationalActionAuthorized: operationalHandoff,
+      addressRequested: customerRequestedAddress(`${conversationText}\n${input.message}`),
+      routineDiscomfort: customerDescribesRoutineDiscomfort(input.message),
+      clinicalAdviceRequested: customerRequestedClinicalAdvice(input.message),
+    });
+    return { progressedPlan, operationalHandoff, validation,
+      blockingIssues: blockingAgentPolicyIssues(validation) };
+  };
+  let prepared = preparePlan(result.output);
+  if (prepared.blockingIssues.length) {
+    const repairResult = await agent.generate({
+      messages: [...messages, {
+        role: "system",
+        content: `REVISÃO INTERNA: reescreva a resposta ao pedido original corrigindo somente estes problemas: ${prepared.blockingIssues
+          .map((issue) => issue.code).join(", ")}. Preserve o contexto e a progressão da conversa, sem inventar operação.`,
+      }],
+      abortSignal: AbortSignal.timeout(12_000),
+    });
+    prepared = preparePlan(repairResult.output);
+  }
+  const { progressedPlan, operationalHandoff, validation, blockingIssues } = prepared;
+  const replyMessages = progressedPlan.messages;
   if (blockingIssues.length) {
-    if (customerDescribesRoutineDiscomfort(input.message)
-      && blockingIssues.some((issue) => issue.code === "unnecessary_clinical_screen")) {
-      return composeDeterministicReply({
-        kind: "integrated_recommendation",
-        goal: "localized_tension",
-      });
-    }
     const error = new Error(`ProHealth agent response blocked: ${blockingIssues.map((issue) => issue.code).join(",")}`);
     error.name = "ProHealthAgentPolicyError";
     throw error;

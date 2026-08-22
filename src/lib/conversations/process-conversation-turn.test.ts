@@ -26,6 +26,7 @@ class TurnRepository implements ConversationTurnRepository, HandoffStore {
   handoffSource?: "customer" | "safety_rule" | "system_failure";
   releasedState?: "failed" | "stale";
   completedStates: TurnCompletionState[] = [];
+  persistedResponsePlans = new Map<number, unknown>();
   recentMessageReads = 0;
   profileReads = 0;
 
@@ -72,8 +73,21 @@ class TurnRepository implements ConversationTurnRepository, HandoffStore {
     return { kind: "acquired", turn: { conversationId: "conversation", revision: this.revision,
       processedRevision: this.processedRevision, phoneNumber: "+5548999999999", accountId: "account",
       providerConversationId: "provider-conversation", identity: this.identity,
+      ...(this.persistedResponsePlans.has(this.revision)
+        ? { persistedResponsePlan: this.persistedResponsePlans.get(this.revision) }
+        : {}),
       messages: this.messages.filter((message) => message.direction === "inbound"
         && (message.inputRevision ?? 0) > this.processedRevision) } };
+  }
+  async persistResponsePlan(input: { revision: number; token: string; responsePlan: unknown }) {
+    if (this.status !== "active" || this.revision !== input.revision || this.token !== input.token) {
+      return { kind: "stale" as const };
+    }
+    if (!this.persistedResponsePlans.has(input.revision)) {
+      this.persistedResponsePlans.set(input.revision, structuredClone(input.responsePlan));
+    }
+    return { kind: "persisted" as const,
+      responsePlan: structuredClone(this.persistedResponsePlans.get(input.revision)) };
   }
   async reserveOutbound(input: { revision: number; token: string; idempotencyKey: string;
     content: string }): Promise<OutboundReservation> {
@@ -419,11 +433,11 @@ test("the new agent receives a greeting-only turn instead of a canned social rep
   assert.deepEqual(provider.sent, ["Oi, bom dia! Tudo bem por aqui 😊 Como posso te ajudar?"]);
 });
 
-test("the final policy gate replaces clinical overreach from the conversational fallback in agent mode", async () => {
+test("the final policy gate rejects clinical overreach instead of inventing another reply", async () => {
   const repository = new TurnRepository(["Oi boa tarde", "Acordei com torcicolo"]);
   const provider = new TurnProvider();
 
-  const result = await processConversationTurn({
+  await assert.rejects(processConversationTurn({
     conversationId: "conversation",
     observedRevision: 2,
     repository,
@@ -440,15 +454,11 @@ test("the final policy gate replaces clinical overreach from the conversational 
       handoffRecommended: false,
       generationMode: "plain_text_fallback",
     }),
-  });
+  }), /unnecessary_clinical_screen/);
 
-  assert.equal(result, "replied");
-  assert.equal(provider.sent.length, 2);
-  assert.match(provider.sent[0] ?? "", /Massagem Miofascial/);
-  assert.match(provider.sent[0] ?? "", /Massagem Relaxante/);
-  assert.match(provider.sent[1] ?? "", /Massagem Miofascial ou Massagem Relaxante/);
-  assert.doesNotMatch(provider.sent.join(" "), /dor forte|trauma|febre|perda de força/i);
+  assert.equal(provider.sent.length, 0);
   assert.equal(repository.status, "active");
+  assert.equal(repository.releasedState, "failed");
 });
 
 test("agent mode advances an explicit massage choice even when nudges follow and the model would regress", async () => {
@@ -705,6 +715,31 @@ test("failed handoff acknowledgement never returns ownership to the agent", asyn
   assert.equal(provider.sent.length, 0);
 });
 
+test("a provider retry reuses the exact persisted plan without calling AI again", async () => {
+  const repository = new TurnRepository(["Quero conhecer as massagens"]);
+  const provider = new TurnProvider();
+  provider.failNextSend = true;
+  let generations = 0;
+  const generateReply = async () => {
+    generations += 1;
+    return { messages: ["Temos Massagem Miofascial e Massagem Relaxante. Qual combina mais com você?"],
+      answeredTopics: ["massagens"], needsClarification: false, handoffRecommended: false };
+  };
+
+  await assert.rejects(processConversationTurn({ conversationId: "conversation", observedRevision: 1,
+    repository, provider, generateReply }), /temporary provider failure/);
+  assert.equal(generations, 1);
+  assert.equal(repository.persistedResponsePlans.has(1), true);
+
+  const result = await processConversationTurn({ conversationId: "conversation", observedRevision: 1,
+    repository, provider, generateReply });
+
+  assert.equal(result, "replied");
+  assert.equal(generations, 1);
+  assert.deepEqual(provider.sent,
+    ["Temos Massagem Miofascial e Massagem Relaxante. Qual combina mais com você?"]);
+});
+
 test("handoff notification failure cannot block acknowledgement or human ownership", async () => {
   const repository = new TurnRepository(["Quero falar com uma pessoa"]);
   const provider = new TurnProvider();
@@ -741,22 +776,20 @@ test("a short personal follow-up reuses only a recent explicit account request",
   assert.equal(enriched, 1);
 });
 
-test("exhausted AI generation sends a visible fallback and opens handoff instead of going silent", async () => {
+test("exhausted AI generation leaves the turn retryable without inventing a handoff", async () => {
   const repository = new TurnRepository(["Quero saber quais massagens vocês têm"]);
   const provider = new TurnProvider();
 
-  const result = await processConversationTurn({ conversationId: "conversation", observedRevision: 1,
+  await assert.rejects(processConversationTurn({ conversationId: "conversation", observedRevision: 1,
     repository, provider, generateReply: async () => {
       const error = new Error("provider payload with private customer content");
       error.name = "WhatsAppReplyGenerationError";
       throw error;
-    } });
+    } }), { name: "WhatsAppReplyGenerationError" });
 
-  assert.equal(result, "handoff_requested");
-  assert.equal(repository.handoffRequested, true);
-  assert.equal(provider.sent.length, 1);
-  assert.equal(provider.sent[0], HANDOFF_ACKNOWLEDGEMENT);
-  assert.equal(repository.releasedState, undefined);
+  assert.equal(repository.handoffRequested, false);
+  assert.equal(provider.sent.length, 0);
+  assert.equal(repository.releasedState, "failed");
 });
 
 test("an unvalidated model handoff recommendation cannot interrupt an ordinary conversation", async () => {
