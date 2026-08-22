@@ -44,3 +44,14 @@ test("gateway options contain only operational tags and fallback models", () => 
   assert.ok((options.gateway.tags as string[]).includes("feature:semantic-turn"));
   assert.equal(JSON.stringify(options).includes("cervical"), false);
 });
+
+test("WhatsApp replies use the low-latency OpenAI generation profile", () => {
+  const options = gatewayProviderOptions({
+    fallbackModels: ["google/gemini-3-flash"],
+    feature: "whatsapp-reply",
+  });
+  assert.deepEqual(options.openai, {
+    reasoningEffort: "minimal",
+    textVerbosity: "low",
+  });
+});

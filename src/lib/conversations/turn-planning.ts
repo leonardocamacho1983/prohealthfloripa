@@ -47,10 +47,13 @@ function resolveSocialKind(kinds: Array<SocialMessageKind | undefined>): SocialM
 
 export function adaptiveBatchDelaySeconds(text: string): number {
   const message = normalized(text);
-  if (!message) return 3;
+  if (!message) return 2;
+  // A reset is already a complete command. A one-second grace still absorbs
+  // an accidental duplicate without making the customer wait for an answer.
+  if (isExplicitResetMessage(message)) return 1;
   // People commonly send greeting, check-in and request as separate bubbles.
   // Give that burst the same quiet window as another short WhatsApp fragment.
-  if (isGreetingMessage(message)) return 4;
+  if (isGreetingMessage(message)) return 2;
   // Explicit authorization is safe to process immediately when the journey is
   // already complete. The conversation revision still invalidates a pending
   // draft if another bubble arrives while it is being processed.
@@ -61,12 +64,12 @@ export function adaptiveBatchDelaySeconds(text: string): number {
   if (message.length > 3 && /[?!]$/.test(message)) return 2;
   // An ending connector is strong evidence that the customer has not finished
   // the sentence yet. Four seconds is the maximum adaptive window.
-  if (CONTINUATION_ENDING.test(message)) return 4;
+  if (CONTINUATION_ENDING.test(message)) return 3;
   // Short WhatsApp fragments commonly form a burst. Every newer inbound resets
   // conversations.next_process_at, preserving their ordering without imposing
   // the previous nine-second pause on every turn.
-  if (message.length <= 80 && !/[.!]$/.test(message)) return 3;
-  return 3;
+  if (message.length <= 80 && !/[.!]$/.test(message)) return 2;
+  return 2;
 }
 
 export function planConversationTurn(messages: ConversationMessage[]): TurnPlan {

@@ -165,9 +165,27 @@ export async function POST(request: Request) {
         Math.ceil((inbound.processAt.getTime() - Date.now()) / 1000));
       const queueMessage = { conversationId: inbound.identity.conversationId,
         observedRevision: inbound.revision };
+      // Start the provider's official typing signal as soon as the inbound is
+      // durable. Previously it only started after the batching window and turn
+      // acquisition, so the customer saw several seconds of complete silence.
+      const typingPromise = inbound.inserted
+        ? new ZernioWhatsAppProvider(apiKey).sendTypingIndicator({
+            accountId: message.accountId,
+            conversationId: message.conversationId,
+          }).catch((error) => {
+            logProcessingEvent("warn", {
+              event: "Early WhatsApp typing indicator failed",
+              eventId: message.eventId,
+              messageId: message.messageId,
+              conversationId: inbound.identity.conversationId,
+              error: error instanceof Error ? error.name : "UnknownError",
+            });
+          })
+        : Promise.resolve();
       // Queue delivery already retries durably. A second delayed consumer used
       // to race the primary worker and could reinterpret the same revision.
       await enqueueWhatsAppTurn(queueMessage, persistedDelaySeconds);
+      await typingPromise;
       if (inbound.inserted) {
         after(async () => {
           try {

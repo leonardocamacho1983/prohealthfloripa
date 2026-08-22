@@ -50,6 +50,14 @@ export function gatewayProviderOptions(input: {
   feature: "semantic-turn" | "whatsapp-reply" | "whatsapp-reply-fallback";
 }) {
   return {
+    ...(input.feature === "whatsapp-reply" || input.feature === "whatsapp-reply-fallback"
+      ? {
+          openai: {
+            reasoningEffort: "minimal" as const,
+            textVerbosity: "low" as const,
+          },
+        }
+      : {}),
     gateway: {
       models: [...input.fallbackModels],
       tags: [

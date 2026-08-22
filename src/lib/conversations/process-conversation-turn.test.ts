@@ -1021,6 +1021,30 @@ test("a general localized complaint gives the journey objective to the agent wit
   assert.equal(repository.journeyState?.offers.hot_bath, undefined);
 });
 
+test("a localized complaint uses the validated journey reply in the same turn when generation fails", async () => {
+  const repository = new JourneyTurnRepository(["Estou com tensão na lombar"]);
+  const provider = new TurnProvider();
+
+  const result = await processConversationTurn({
+    conversationId: "conversation",
+    observedRevision: 1,
+    repository,
+    provider,
+    journeyMode: "active",
+    agentOwnsConversation: true,
+    generateReply: async () => {
+      const error = new Error("structured output ended early");
+      error.name = "AI_NoOutputGeneratedError";
+      throw error;
+    },
+  });
+
+  assert.equal(result, "replied");
+  assert.equal(provider.sent.length, 2);
+  assert.match(provider.sent.join("\n"), /Massagem Miofascial/i);
+  assert.doesNotMatch(provider.sent.join("\n"), /atendimento humano|dor forte|trauma/i);
+});
+
 test("semantic understanding routes free-form pain and a greeting into the integrated journey", async () => {
   const repository = new JourneyTurnRepository([
     "Oi boa tarde, tudo bem?",

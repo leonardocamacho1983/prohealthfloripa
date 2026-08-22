@@ -86,26 +86,28 @@ test("explicit reset resumes only a handoff that has not been assumed", () => {
 });
 
 test("uses a short adaptive quiet window for greetings, actions and complete questions", () => {
-  assert.equal(adaptiveBatchDelaySeconds("Oi bom dia"), 4);
+  assert.equal(adaptiveBatchDelaySeconds("Vamos começar do zero"), 1);
+  assert.equal(adaptiveBatchDelaySeconds("Oi bom dia"), 2);
   assert.equal(adaptiveBatchDelaySeconds("Pode agendar"), 2);
   assert.equal(adaptiveBatchDelaySeconds("amanhã"), 2);
   assert.equal(adaptiveBatchDelaySeconds("15:30"), 2);
   assert.equal(adaptiveBatchDelaySeconds("10hs"), 2);
   assert.equal(adaptiveBatchDelaySeconds("Qual é o endereço?"), 2);
-  assert.equal(adaptiveBatchDelaySeconds("Ah também"), 4);
-  assert.equal(adaptiveBatchDelaySeconds("Dor na cervical e no ombro direito"), 3);
-  assert.equal(adaptiveBatchDelaySeconds("Gostaria de conhecer os planos."), 3);
+  assert.equal(adaptiveBatchDelaySeconds("Ah também"), 3);
+  assert.equal(adaptiveBatchDelaySeconds("Dor na cervical e no ombro direito"), 2);
+  assert.equal(adaptiveBatchDelaySeconds("Gostaria de conhecer os planos."), 2);
 });
 
 test("reserves the longest quiet window only for a clearly unfinished continuation", () => {
   for (const fragment of ["E", "Quero saber também", "Tenho outra dúvida sobre", "Pode ser com"]) {
-    assert.equal(adaptiveBatchDelaySeconds(fragment), 4, fragment);
+    assert.equal(adaptiveBatchDelaySeconds(fragment), 3, fragment);
   }
 });
 
-test("keeps every batching delay between two and four seconds", () => {
+test("keeps routine batching at two or three seconds and lets an explicit reset answer sooner", () => {
   for (const content of ["", "Oi", "Pode marcar", "sexta-feira", "Quanto custa?", "Tenho dor", "Uma frase completa.", "e"]) {
     assert.ok(adaptiveBatchDelaySeconds(content) >= 2, content);
-    assert.ok(adaptiveBatchDelaySeconds(content) <= 4, content);
+    assert.ok(adaptiveBatchDelaySeconds(content) <= 3, content);
   }
+  assert.equal(adaptiveBatchDelaySeconds("Quero começar do zero"), 1);
 });

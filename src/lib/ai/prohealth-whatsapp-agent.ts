@@ -186,8 +186,14 @@ ${journeyWritingDirective(input.journeyAction)}
 
 O objetivo interno orienta a progressão, mas a redação deve ser natural, contextual e não parecer um formulário.`,
     output: Output.object({ schema: outputSchema }),
-    maxOutputTokens: 700,
+    // GPT-5 reasoning tokens share this budget with the structured JSON. A
+    // smaller cap occasionally ended before the object was closed, forcing a
+    // slow fallback and a durable queue retry for otherwise simple turns.
+    maxOutputTokens: 1_200,
     maxRetries: 0,
+    // Policy repair appends one internal system instruction to the existing
+    // conversation. ToolLoopAgent rejects that shape by default.
+    allowSystemInMessages: true,
     providerOptions: gatewayProviderOptions({
       fallbackModels: routing.fallbackModels,
       feature: "whatsapp-reply",
@@ -197,7 +203,7 @@ O objetivo interno orienta a progressão, mas a redação deve ser natural, cont
   const generate = async (generationMessages: typeof messages, phase: "initial" | "policy_repair") => {
     const result = await agent.generate({
       messages: generationMessages,
-      abortSignal: AbortSignal.timeout(10_000),
+      abortSignal: AbortSignal.timeout(8_000),
     });
     try {
       return { output: result.output };

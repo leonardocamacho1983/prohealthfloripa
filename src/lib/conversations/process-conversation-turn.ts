@@ -597,6 +597,7 @@ export async function processConversationTurn(input: {
     const persistedExecution = persistedTurnExecution(turn.persistedResponsePlan);
     let journeyStateBeforeDelivery: ConversationJourneyState | undefined;
     let candidateJourneyAction: JourneyAction | undefined;
+    let candidateJourneyReply: WhatsAppReplyPlan | undefined;
     let deliveredJourneyAction: JourneyAction | undefined = persistedExecution?.deliveredJourneyAction;
     let journeyValidationIssues: string[] = [];
     let replySource: "social" | "model" | "deterministic_journey" = persistedExecution?.replySource ?? "model";
@@ -734,6 +735,7 @@ export async function processConversationTurn(input: {
           clinicalAdviceRequested: customerRequestedClinicalAdvice(rawTurnText),
         });
         journeyValidationIssues = validation.issues.map((issue) => issue.code);
+        if (validation.valid) candidateJourneyReply = validatedReply;
         if (validation.valid && (resetOnly
           || !input.agentOwnsConversation && activeJourney && !semanticPlannerControlsReply
           || decision.action.type === "schedule_handoff")) {
@@ -822,7 +824,22 @@ export async function processConversationTurn(input: {
         console.warn("Canonical WhatsApp reply generation failed", {
           error: error instanceof Error ? error.name : "UnknownError",
         });
-        throw error;
+        // Do not make the customer wait for a delayed queue retry when the
+        // durable journey already produced a policy-valid reply for this exact
+        // turn. The model remains the normal writer; this is an in-request
+        // circuit breaker for provider, schema or policy failures.
+        if (candidateJourneyReply) {
+          responsePlan = candidateJourneyReply;
+          deliveredJourneyAction = candidateJourneyAction;
+          replySource = "deterministic_journey";
+          logProcessingEvent("warn", {
+            event: "Validated journey reply used after generator failure",
+            conversationId: turn.conversationId,
+            result: `revision:${turn.revision};action:${candidateJourneyAction?.type ?? "none"}`,
+          });
+        } else {
+          throw error;
+        }
       }
     }
     if (!responsePlan) throw new Error("Missing response plan");
