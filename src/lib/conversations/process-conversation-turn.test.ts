@@ -806,11 +806,11 @@ test("an unvalidated model handoff recommendation cannot interrupt an ordinary c
   assert.equal(provider.sent.length, 1);
 });
 
-test("journey-assisted replies are blocked when the model invents a booking confirmation", async () => {
+test("a blocked assisted reply never becomes a fabricated handoff", async () => {
   const repository = new JourneyTurnRepository(["Quanto custa a massagem Relaxante?"]);
   const provider = new TurnProvider();
 
-  const result = await processConversationTurn({
+  await assert.rejects(processConversationTurn({
     conversationId: "conversation",
     observedRevision: 1,
     repository,
@@ -822,13 +822,11 @@ test("journey-assisted replies are blocked when the model invents a booking conf
       needsClarification: false,
       handoffRecommended: false,
     }),
-  });
+  }), /false_booking_confirmation|false_operational_completion/);
 
-  assert.equal(result, "handoff_requested");
-  assert.equal(repository.handoffSource, "safety_rule");
-  assert.equal(provider.sent.length, 1);
-  assert.equal(provider.sent[0], HANDOFF_ACKNOWLEDGEMENT);
-  assert.doesNotMatch(provider.sent[0] ?? "", /marcado|agendado/i);
+  assert.equal(repository.handoffRequested, false);
+  assert.equal(repository.status, "active");
+  assert.equal(provider.sent.length, 0);
 });
 
 test("a structured schedule request opens handoff only after explicit authorization and complete details", async () => {
@@ -908,7 +906,7 @@ test("active journey presents Relaxante facts and the post-Pilates bath without 
   assert.equal(repository.journeyState?.offers.hot_bath, "offered");
 });
 
-test("active semantic planner owns a Pilates burst and preserves the exact 14h request", async () => {
+test("an unbacked Pilates forwarding promise is rejected instead of becoming a handoff", async () => {
   const repository = new JourneyTurnRepository([
     "Oi bom dia tudo bem?",
     "Vcs tem aula experimental de pilates?",
@@ -930,7 +928,7 @@ test("active semantic planner owns a Pilates burst and preserves the exact 14h r
     confidence: "high",
   };
 
-  const result = await processConversationTurn({
+  await assert.rejects(processConversationTurn({
     conversationId: "conversation",
     observedRevision: 3,
     repository,
@@ -947,13 +945,11 @@ test("active semantic planner owns a Pilates burst and preserves the exact 14h r
         handoffRecommended: false,
       };
     },
-  });
+  }), /unbacked_operational_promise/);
 
-  assert.equal(result, "handoff_requested");
   assert.deepEqual(receivedPlan, semanticPlan);
-  assert.equal(provider.sent.length, 1);
-  assert.doesNotMatch(provider.sent[0] ?? "", /qual per[ií]odo|recovery|banheira/i);
-  assert.equal(provider.sent[0], HANDOFF_ACKNOWLEDGEMENT);
+  assert.equal(repository.handoffRequested, false);
+  assert.equal(provider.sent.length, 0);
 });
 
 test("the original sandbox Relaxante request advances commercially without robotic repetition", async () => {
@@ -1317,19 +1313,17 @@ test("a reset followed by a free-form complaint is understood in the same turn",
 test("internal operational language from the model is blocked before delivery", async () => {
   const repository = new JourneyTurnRepository(["Quero entender melhor como vocês atendem"]);
   const provider = new TurnProvider();
-  const result = await processConversationTurn({
+  await assert.rejects(processConversationTurn({
     conversationId: "conversation",
     observedRevision: 1,
     repository,
     provider,
     journeyMode: "active",
     generateReply: reply("Isso não impede uma avaliação comercial."),
-  });
+  }), /internal_language_leak/);
 
-  assert.equal(result, "handoff_requested");
-  assert.equal(repository.handoffRequested, true);
-  assert.doesNotMatch(provider.sent.join("\n"), /avaliação comercial/i);
-  assert.equal(provider.sent[0], HANDOFF_ACKNOWLEDGEMENT);
+  assert.equal(repository.handoffRequested, false);
+  assert.equal(provider.sent.length, 0);
 });
 
 test("semantic interpretation fails open to the grounded reply generator", async () => {

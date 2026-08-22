@@ -39,6 +39,9 @@ export function queueTurnRetryDirective(error: unknown, deliveryCount: number): 
   if (isRetryableTurnStateError(error)) {
     return { afterSeconds: error.retryAfterSeconds };
   }
-  if (deliveryCount >= 7) return { acknowledge: true };
+  // The route attempts an internal recovery handoff from delivery 2 onward.
+  // Leave two additional deliveries in case that persistence step itself is
+  // temporarily unavailable; never retain a poisoned customer turn all day.
+  if (deliveryCount >= 4) return { acknowledge: true };
   return { afterSeconds: Math.min(60, 2 ** deliveryCount * 3) };
 }

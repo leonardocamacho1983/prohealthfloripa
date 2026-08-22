@@ -43,6 +43,6 @@ test("temporary states never become permanent failures after repeated delivery",
 });
 
 test("real repeated failures keep the bounded permanent-failure policy", () => {
-  assert.deepEqual(queueTurnRetryDirective(new Error("provider failed"), 3), { afterSeconds: 24 });
-  assert.deepEqual(queueTurnRetryDirective(new Error("provider failed"), 7), { acknowledge: true });
+  assert.deepEqual(queueTurnRetryDirective(new Error("provider failed"), 2), { afterSeconds: 12 });
+  assert.deepEqual(queueTurnRetryDirective(new Error("provider failed"), 4), { acknowledge: true });
 });

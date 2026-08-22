@@ -5,7 +5,7 @@
       "experimentalTriggers": [
         {
           "type": "queue/v2beta",
-          "topic": "prohealth-whatsapp-turns-v3",
+          "topic": "prohealth-whatsapp-turns-v4",
           "retryAfterSeconds": 15,
           "initialDelaySeconds": 0
         }

@@ -2,7 +2,7 @@ import { handleCallback } from "@vercel/queue";
 import { randomUUID } from "node:crypto";
 
 import { hasAiGatewayCredential } from "@/lib/ai/gateway-auth";
-import { generateProHealthAgentReplyPlan } from "@/lib/ai/prohealth-whatsapp-agent";
+import { generateReliableProHealthReplyPlan } from "@/lib/ai/reliable-prohealth-reply";
 import { NeonConversationRepository } from "@/lib/conversations/neon-repository";
 import {
   EmptyTurnInvariantError,
@@ -11,7 +11,8 @@ import {
 } from "@/lib/conversations/process-conversation-turn";
 import { isRetryableTurnStateError, queueTurnRetryDirective,
   requireSettledQueueTurn } from "@/lib/conversations/queue-turn-retry";
-import type { WhatsAppTurnQueueMessage } from "@/lib/conversations/turn-queue";
+import { WHATSAPP_PIPELINE_VERSION, currentWhatsAppDeployment,
+  type WhatsAppTurnQueueMessage } from "@/lib/conversations/turn-queue";
 import { recoverPendingOutbounds } from "@/lib/conversations/recover-pending-outbounds";
 import { buildHandoffSummary } from "@/lib/handoff/summary";
 import { recordOperationalMetric } from "@/lib/metrics/repository";
@@ -23,6 +24,7 @@ import { ZernioWhatsAppProvider } from "@/lib/whatsapp/zernio-provider";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+const PERMANENT_FAILURE_ESCALATION_DELIVERY = 2;
 
 async function escalatePermanentFailure(message: WhatsAppTurnQueueMessage, repository: NeonConversationRepository,
   provider: ZernioWhatsAppProvider) {
@@ -100,6 +102,15 @@ async function recordJourneyTurn(observation: JourneyTurnObservation) {
 }
 
 export const POST = handleCallback<WhatsAppTurnQueueMessage>(async (message, metadata) => {
+  if (message.pipelineVersion !== WHATSAPP_PIPELINE_VERSION) {
+    logProcessingEvent("info", {
+      event: "Obsolete WhatsApp pipeline message acknowledged",
+      eventId: metadata.messageId,
+      messageId: metadata.messageId,
+      result: `received:${String(message.pipelineVersion)};expected:${WHATSAPP_PIPELINE_VERSION}`,
+    });
+    return;
+  }
   const apiKey = process.env.ZERNIO_API_KEY;
   if (!apiKey || !process.env.DATABASE_URL || !hasAiGatewayCredential()) {
     throw new Error("Queue worker configuration is incomplete");
@@ -124,7 +135,7 @@ export const POST = handleCallback<WhatsAppTurnQueueMessage>(async (message, met
     });
     const result = requireSettledQueueTurn(await processConversationTurn({ conversationId: message.conversationId,
       observedRevision: message.observedRevision, repository, provider,
-      generateReply: generateProHealthAgentReplyPlan,
+      generateReply: generateReliableProHealthReplyPlan,
       agentOwnsConversation: true,
       journeyMode: "off" as const,
       semanticPlannerMode: "off" as const,
@@ -134,7 +145,8 @@ export const POST = handleCallback<WhatsAppTurnQueueMessage>(async (message, met
         store: repository }) } : {}),
       notifyHandoff }));
     logProcessingEvent("info", { event: "WhatsApp turn processing completed",
-      eventId: metadata.messageId, messageId: metadata.messageId, result });
+      eventId: metadata.messageId, messageId: metadata.messageId,
+      result: `${result};pipeline:${WHATSAPP_PIPELINE_VERSION};source:${message.sourceDeployment};worker:${currentWhatsAppDeployment()}` });
   } catch (error) {
     if (isRetryableTurnStateError(error)) {
       logProcessingEvent("info", { event: "WhatsApp turn processing deferred",
@@ -145,7 +157,7 @@ export const POST = handleCallback<WhatsAppTurnQueueMessage>(async (message, met
     logProcessingEvent("error", { event: "WhatsApp turn processing failed",
       eventId: metadata.messageId, messageId: metadata.messageId,
       error: error instanceof Error ? error.name : "UnknownError" });
-    if (metadata.deliveryCount >= 5) {
+    if (metadata.deliveryCount >= PERMANENT_FAILURE_ESCALATION_DELIVERY) {
       await escalatePermanentFailure(message, repository, provider);
       return;
     }

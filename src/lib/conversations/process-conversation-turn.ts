@@ -794,13 +794,12 @@ export async function processConversationTurn(input: {
             ...assistedValidation.issues.map((issue) => issue.code),
           ])];
           if (assistedValidation.issues.some((issue) => BLOCKING_ASSISTED_POLICY_ISSUES.has(issue.code))) {
-            responsePlan = {
-              messages: [HANDOFF_ACKNOWLEDGEMENT],
-              answeredTopics: [],
-              needsClarification: false,
-              handoffRecommended: true,
-              handoffValidated: true,
-            };
+            const blockingIssues = assistedValidation.issues
+              .filter((issue) => BLOCKING_ASSISTED_POLICY_ISSUES.has(issue.code))
+              .map((issue) => issue.code);
+            const error = new Error(`Assisted response policy violation: ${blockingIssues.join(",")}`);
+            error.name = "AssistedResponsePolicyError";
+            throw error;
           }
         }
         deliveredJourneyAction = journeyStateBeforeDelivery
