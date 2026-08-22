@@ -60,6 +60,7 @@ const HOT_BEFORE_PILATES = /banheira\s+quente[^.!?]{0,80}\bantes\b[^.!?]{0,40}\b
 const ADDRESS_CONTENT = /\b(?:rua\s+vera\s+linhares\s+de\s+andrade|endere[cç]o|localiza[cç][aã]o|c[oó]rrego\s+grande)\b/i;
 const CLINICAL_CAUSALITY = /\b(?:costuma\s+estar\s+ligad[oa]|pode\s+(?:ser|indicar|significar)|provavelmente|diagn[oó]stico|causad[oa]\s+por)\b/i;
 const CLINICAL_WARNING = /\b(?:queda|dor\s+(?:muito\s+)?forte|febre|formigamento|perda\s+de\s+for[cç]a|perda\s+de\s+sensibilidade|falta\s+de\s+ar|dor\s+no\s+peito)\b/gi;
+const CLINICAL_HISTORY_QUESTION = /\b(?:como|quando)\s+(?:surgiu|come[cç]ou)|\bfoi\s+de\s+repente\b|\bap[oó]s\s+(?:esfor[cç]o|trauma|queda)\b|\bh[aá]\s+(?:quantos?|alguns?)\s+dias\b|\best[aá]\s+(?:assim\s+)?h[aá]\s+quanto\s+tempo\b/i;
 
 export function customerRequestedAddress(text: string): boolean {
   return /\b(?:onde\s+(?:fica|[ée]|voc[eê]s\s+(?:ficam|est[aã]o))|endere[cç]o|localiza[cç][aã]o|como\s+cheg(?:o|ar)|qual\s+(?:a\s+)?rua)\b/i.test(text);
@@ -119,7 +120,7 @@ export function validateResponsePolicy(input: {
   }
   if (input.routineDiscomfort && !input.clinicalAdviceRequested) {
     const warnings = text.match(CLINICAL_WARNING) ?? [];
-    if (warnings.length >= 2 || CLINICAL_CAUSALITY.test(text)) {
+    if (warnings.length >= 2 || CLINICAL_CAUSALITY.test(text) || CLINICAL_HISTORY_QUESTION.test(text)) {
       issues.push({ code: "unnecessary_clinical_screen", detail: "Um desconforto cotidiano recebeu causalidade ou triagem clínica desnecessária." });
     }
   }

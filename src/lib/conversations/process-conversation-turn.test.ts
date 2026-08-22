@@ -992,6 +992,7 @@ test("a general localized complaint recommends integrated paths in two bubbles w
     repository,
     provider,
     journeyMode: "active",
+    agentOwnsConversation: true,
     generateReply: async () => { generated = true; return reply()(); },
   });
 

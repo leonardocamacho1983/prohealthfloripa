@@ -137,8 +137,6 @@ export const POST = handleCallback<WhatsAppTurnQueueMessage>(async (message, met
       observedRevision: message.observedRevision, repository, provider,
       generateReply: generateReliableProHealthReplyPlan,
       agentOwnsConversation: true,
-      journeyMode: "off" as const,
-      semanticPlannerMode: "off" as const,
       preSendGraceMs: 300,
       observeJourney: recordJourneyTurn,
       ...(nextfitApiKey ? { enrichCustomer: createNextfitEnricher({ api: new NextfitClient(nextfitApiKey),

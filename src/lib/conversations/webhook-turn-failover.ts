@@ -28,8 +28,6 @@ export async function processWebhookTurnFailover(input: {
     provider,
     generateReply: generateReliableProHealthReplyPlan,
     agentOwnsConversation: true,
-    journeyMode: "off",
-    semanticPlannerMode: "off",
     preSendGraceMs: 300,
     notifyHandoff: handoffNotifier(provider),
   });

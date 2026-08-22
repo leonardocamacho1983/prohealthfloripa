@@ -83,6 +83,19 @@ test("allows a natural service recommendation for routine discomfort", () => {
   assert.equal(validation.valid, true);
 });
 
+test("blocks a disguised clinical history interview for routine torticollis", () => {
+  const validation = validateResponsePolicy({
+    messages: [
+      "A equipe pode orientar entre uma Massagem Relaxante e uma Massagem Miofascial. Como surgiu esse torcicolo: foi de repente, após esforço, ou está há alguns dias?",
+    ],
+    routineDiscomfort: true,
+    clinicalAdviceRequested: false,
+  });
+
+  assert.equal(validation.valid, false);
+  assert.equal(validation.issues.some((issue) => issue.code === "unnecessary_clinical_screen"), true);
+});
+
 test("rejects repeated commercial facts unless the caller explicitly allows them", () => {
   const previous = ["A Relaxante custa R$ 270 e dura 1 hora."];
   const messages = ["O valor é R$ 270 e a sessão ocupa uma hora completa."];
