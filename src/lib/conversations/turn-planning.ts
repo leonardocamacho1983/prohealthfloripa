@@ -12,6 +12,10 @@ export type TurnPlan = {
   greeting?: GreetingContext;
 };
 
+// Covers the narrow race between finishing a draft and the customer's next
+// WhatsApp bubble without making ordinary replies feel delayed.
+export const FINAL_BURST_GRACE_MS = 1_000;
+
 const COMPLETE_CANCELLATION = /^(?:n[aã]o\s+)?(?:precisa|preciso)\s+(?:me\s+)?responder(?:\s+(?:mais|isso))?$|^(?:n[aã]o\s+responda|pode\s+ignorar|deixa\s+pra\s+l[aá])$/i;
 const RESET = /\b(?:(?:vamos|quero|pode|podemos)\s+)?(?:come[cç]ar|recome[cç]ar)\s+(?:do\s+zero|de\s+novo)\b/i;
 const CONTRADICTION_REPAIR = /\b(?:u[eé]+(?=\W|$)|mas\s+(?:voc[eê]|vc|o\s+agente)\s+(?:disse|falou|informou)|n[aã]o\s+entendi|(?:voc[eê]|vc)\s+(?:se\s+)?contradisse|isso\s+n[aã]o\s+faz\s+sentido)/i;

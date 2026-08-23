@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ConversationMessage } from "./types.ts";
-import { adaptiveBatchDelaySeconds, applyResetToHistory, planConversationTurn,
+import { adaptiveBatchDelaySeconds, applyResetToHistory, FINAL_BURST_GRACE_MS, planConversationTurn,
   shouldResumePendingHandoff } from "./turn-planning.ts";
+
+test("keeps a one-second final grace for adjacent WhatsApp bubbles", () => {
+  assert.equal(FINAL_BURST_GRACE_MS, 1_000);
+});
 
 function messages(...contents: string[]): ConversationMessage[] {
   return contents.map((content, index) => ({ id: String(index), conversationId: "conversation",

@@ -11,6 +11,7 @@ import {
   type JourneyTurnObservation,
 } from "@/lib/conversations/process-conversation-turn";
 import { queueTurnRetryDirective } from "@/lib/conversations/queue-turn-retry";
+import { FINAL_BURST_GRACE_MS } from "@/lib/conversations/turn-planning";
 import type { WhatsAppTurnQueueMessage } from "@/lib/conversations/turn-queue";
 import { recoverPendingOutbounds } from "@/lib/conversations/recover-pending-outbounds";
 import { buildHandoffSummary } from "@/lib/handoff/summary";
@@ -123,7 +124,7 @@ export const POST = handleCallback<WhatsAppTurnQueueMessage>(async (message, met
           provider,
           generateReply: generateReliableProHealthReplyPlan,
           agentOwnsConversation: true,
-          preSendGraceMs: 300,
+          preSendGraceMs: FINAL_BURST_GRACE_MS,
           observeJourney: recordJourneyTurn,
           ...(nextfitApiKey ? {
             enrichCustomer: createNextfitEnricher({

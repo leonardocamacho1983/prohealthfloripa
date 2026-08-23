@@ -35,6 +35,29 @@ test("answers a confirmed price and duration inquiry without calling a model", a
   assert.equal(result.conversationState?.intent, "service_inquiry");
 });
 
+test("answers a novice Pilates trial burst once without repeating the previous pitch", async () => {
+  let primaryCalls = 0;
+  const result = await generateReliableProHealthReplyPlan({
+    message: "Mensagem 1: Nunca fiz\nMensagem 2: Tem aula experimental?",
+    context: {
+      ...context,
+      conversation: { recentMessages: [], openIntent: "pilates" },
+    },
+  }, {
+    primary: async () => {
+      primaryCalls += 1;
+      throw new Error("primary should not run");
+    },
+  });
+
+  assert.equal(primaryCalls, 0);
+  assert.deepEqual(result.messages, [
+    "Tem sim! A aula experimental de Pilates é gratuita. Como você nunca fez, ela é uma boa forma de conhecer o método. Qual dia fica melhor para você?",
+  ]);
+  assert.equal((result.messages[0]?.match(/\?/g) ?? []).length, 1);
+  assert.doesNotMatch(result.messages[0]!, /Que ótimo|conosco|dia e horário/i);
+});
+
 test("falls back inside the same delivery when the structured agent produces no output", async () => {
   let fallbackCalls = 0;
   const result = await generateReliableProHealthReplyPlan({
