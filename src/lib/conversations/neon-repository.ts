@@ -187,7 +187,7 @@ export class NeonConversationRepository implements ConversationRepository, Conve
       RETURNING id, assignment_version
     )
     INSERT INTO conversation_events (conversation_id, event_type, reason_id, metadata, idempotency_key)
-      SELECT id, 'handoff_requested', ${reasonId}, jsonb_build_object('source', ${input.source}),
+      SELECT id, 'handoff_requested', ${reasonId}, jsonb_build_object('source', ${input.source}::text),
         'handoff-requested:' || id::text || ':' || assignment_version::text FROM requested
       ON CONFLICT (idempotency_key) DO NOTHING`;
     await this.recordHandoffEvent(input.conversationId, `handoff_requested:${input.source}`);
@@ -739,7 +739,7 @@ export class NeonConversationRepository implements ConversationRepository, Conve
   async listPendingOutboundDeliveries(input: { conversationId: string; revision: number }) {
     const sql = getDatabase();
     const rows = await sql`SELECT c.provider_account_id, c.provider_conversation_id,
-        m.idempotency_key, m.content
+        c.status conversation_status, m.idempotency_key, m.content
       FROM conversations c JOIN messages m ON m.conversation_id=c.id
       WHERE c.id=${input.conversationId} AND m.response_revision=${input.revision}
         AND m.direction='outbound' AND m.delivery_status IN ('pending','failed')
@@ -748,6 +748,7 @@ export class NeonConversationRepository implements ConversationRepository, Conve
       ORDER BY m.bubble_index ASC NULLS LAST, m.created_at ASC, m.id ASC` as Array<{
         provider_account_id: string;
         provider_conversation_id: string;
+        conversation_status: ConversationStatus;
         idempotency_key: string;
         content: string;
       }>;
@@ -756,6 +757,7 @@ export class NeonConversationRepository implements ConversationRepository, Conve
       providerConversationId: row.provider_conversation_id,
       idempotencyKey: row.idempotency_key,
       content: row.content,
+      conversationStatus: row.conversation_status,
     }));
   }
 

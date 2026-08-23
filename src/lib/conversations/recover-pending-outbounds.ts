@@ -1,5 +1,16 @@
 import type { ConversationTurnRepository } from "./types.ts";
+import { HANDOFF_ACKNOWLEDGEMENT } from "../handoff/detection.ts";
 import type { WhatsAppProvider } from "../whatsapp/provider.ts";
+
+function canRecoverPendingOutbound(input: {
+  content: string;
+  conversationStatus: "active" | "human_requested" | "human_active" | "closed";
+}): boolean {
+  if (input.content === HANDOFF_ACKNOWLEDGEMENT) {
+    return input.conversationStatus === "human_requested" || input.conversationStatus === "human_active";
+  }
+  return input.conversationStatus === "active";
+}
 
 export async function recoverPendingOutbounds(input: {
   conversationId: string;
@@ -8,10 +19,10 @@ export async function recoverPendingOutbounds(input: {
   provider: WhatsAppProvider;
 }): Promise<number> {
   if (!input.repository.listPendingOutboundDeliveries) return 0;
-  const pendingDeliveries = await input.repository.listPendingOutboundDeliveries({
+  const pendingDeliveries = (await input.repository.listPendingOutboundDeliveries({
     conversationId: input.conversationId,
     revision: input.revision,
-  });
+  })).filter(canRecoverPendingOutbound);
   for (const pending of pendingDeliveries) {
     try {
       await input.provider.sendText({

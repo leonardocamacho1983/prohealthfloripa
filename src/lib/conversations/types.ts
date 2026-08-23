@@ -92,6 +92,7 @@ export type PendingOutboundDelivery = {
   providerConversationId: string;
   idempotencyKey: string;
   content: string;
+  conversationStatus: ConversationStatus;
 };
 export type TurnCompletionState = "replied" | "suppressed" | "handoff" | "stale" | "failed";
 
