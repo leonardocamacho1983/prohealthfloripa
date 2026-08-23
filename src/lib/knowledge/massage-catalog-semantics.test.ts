@@ -93,6 +93,20 @@ test("keeps the confirmed duration and category for special techniques", () => {
   assert.equal(shirodhara?.duration, "50 min");
 });
 
+test("keeps the confirmed one-hour duration for Massagem Relaxante", () => {
+  const relaxante = analyzeMassageRequest(
+    "Quanto custa a massagem relaxante e quanto tempo dura?",
+  ).mentions[0];
+  assert.equal(relaxante?.canonicalName, "Relaxante");
+  assert.equal(relaxante?.duration, "1 hora");
+  assert.match(buildConfirmedMassageAnswer({
+    massageRelated: true,
+    mentions: relaxante ? [relaxante] : [],
+    needsClarification: false,
+    repairRequested: false,
+  }) ?? "", /duração de 1 hora/);
+});
+
 test("keeps Ayurvédica and Thai as distinct confirmed techniques", () => {
   const analysis = analyzeMassageRequest("Compare Ayurvédica e Thai Yoga");
   assert.deepEqual(

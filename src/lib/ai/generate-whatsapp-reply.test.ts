@@ -151,6 +151,7 @@ test("grounded massage fallback preserves greeting and splits commercial from ca
   assert.match(plan.messages[0], /^Bom dia!/);
   assert.match(plan.messages[0], /tradicional\/clássica/i);
   assert.match(plan.messages[0], /R\$ 270/);
+  assert.match(plan.messages[0], /duração de 1 hora/);
   assert.doesNotMatch(plan.messages[0], /dor|desconforto/i);
   assert.match(plan.messages[1], /profissional avalia/i);
   assert.match(plan.messages[1], /manhã, à tarde ou à noite/i);

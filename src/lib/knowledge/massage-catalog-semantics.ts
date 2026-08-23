@@ -81,6 +81,7 @@ const TECHNIQUES: readonly TechniqueDefinition[] = [
   {
     canonicalName: "Relaxante",
     category: "traditional",
+    duration: MASSAGE_KNOWLEDGE.traditionalDurations.Relaxante,
     aliases: [exact("relaxante")],
   },
   {

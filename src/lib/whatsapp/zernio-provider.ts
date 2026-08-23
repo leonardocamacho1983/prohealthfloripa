@@ -4,6 +4,7 @@ import type {
 } from "./provider";
 
 const ZERNIO_API_BASE_URL = "https://zernio.com/api";
+export const ZERNIO_SEND_TIMEOUT_MS = 8_000;
 
 export class ZernioWhatsAppProvider implements WhatsAppProvider {
   private readonly apiKey: string;
@@ -48,7 +49,7 @@ export class ZernioWhatsAppProvider implements WhatsAppProvider {
           "Idempotency-Key": idempotencyKey,
         },
         body: JSON.stringify({ accountId, message: text }),
-        signal: AbortSignal.timeout(3_500),
+        signal: AbortSignal.timeout(ZERNIO_SEND_TIMEOUT_MS),
       },
     );
 
@@ -66,7 +67,7 @@ export class ZernioWhatsAppProvider implements WhatsAppProvider {
       body: JSON.stringify({ accountId: input.accountId, participantId: input.participantId,
         templateName: input.templateName, templateLanguage: input.templateLanguage,
         templateParams: input.templateParams }),
-      signal: AbortSignal.timeout(3_500),
+      signal: AbortSignal.timeout(ZERNIO_SEND_TIMEOUT_MS),
     });
     if (!response.ok) throw new Error(`Zernio template send failed with HTTP ${response.status}`);
   }

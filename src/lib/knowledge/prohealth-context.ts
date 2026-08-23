@@ -64,6 +64,7 @@ function massageContext(): string {
   const item = knowledge.massages;
   return `MASSAGENS — FATOS CONFIRMADOS:
 - Categoria tradicional/clássica: ${item.traditionalTechniques.join(", ")}.
+- Duração confirmada da Massagem Relaxante: ${item.traditionalDurations.Relaxante}.
 - Valor avulso tradicional/clássica: ${item.single.traditional}.
 - Pacotes tradicional/clássica: ${item.packages.traditional.fiveSessions}; ${item.packages.traditional.tenSessions}.
 - Categoria especial: ${item.specialTechniques.map((technique) => `${technique.name} (${technique.duration})`).join(", ")}.

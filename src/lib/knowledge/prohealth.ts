@@ -63,6 +63,9 @@ export const proHealthKnowledge = {
       "Lomi-Lomi",
       "Tuiná",
     ],
+    traditionalDurations: {
+      Relaxante: "1 hora",
+    },
     specialTechniques: [
       { name: "Ayurvédica", duration: "1h" },
       { name: "Thai / Thai Yoga", duration: "1h" },
