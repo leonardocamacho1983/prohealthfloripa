@@ -637,7 +637,11 @@ export async function processConversationTurn(input: {
         && boundaryRevision
         && persistedJourneyState.updatedFromRevision >= boundaryRevision,
       );
+      // A completed human handoff closes the prior operational journey. Once
+      // the conversation returns to the agent, old service and scheduling
+      // choices must not trigger another handoff for a new customer topic.
       const mustStartFresh = plan.resetRequested
+        || persistedJourneyState?.stage === "human_handoff"
         || (episode.boundary.startsNewEpisode && !persistedStateAlreadyIncludesBoundary);
       // A snapshot behind processed_revision means an older deployment may
       // have completed the turn before saving its state. Rebuild that bounded

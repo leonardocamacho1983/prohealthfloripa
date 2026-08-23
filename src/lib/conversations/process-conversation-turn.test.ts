@@ -1527,6 +1527,40 @@ test("active journey offers the bath before summarizing a split schedule and nev
   assert.equal(repository.journeyState?.scheduling.status, "handed_off");
 });
 
+test("a burst after returning from human handoff does not reuse the old schedule", async () => {
+  const repository = new JourneyTurnRepository([
+    "Oi",
+    "Bom dia",
+    "Esqueci de avisar que também tô com torcicolo",
+  ]);
+  repository.journeyState = {
+    ...initialJourneyState(0),
+    stage: "human_handoff",
+    serviceFamily: "pilates",
+    selectedService: "Pilates",
+    scheduling: { status: "handed_off", dayText: "amanhã", time: "14:00" },
+    lastAction: "schedule_handoff",
+  };
+  const provider = new TurnProvider();
+
+  const result = await processConversationTurn({
+    conversationId: "conversation",
+    observedRevision: 3,
+    repository,
+    provider,
+    journeyMode: "active",
+    generateReply: reply("Poxa, torcicolo é bem desconfortável. Vamos entender o que faz mais sentido para você."),
+  });
+
+  assert.equal(result, "replied");
+  assert.equal(repository.handoffRequested, false);
+  assert.ok(provider.sent.length >= 1);
+  assert.match(provider.sent.join(" "), /tensão localizada|desconfortável/i);
+  assert.doesNotMatch(provider.sent.join(" "), /atendimento humano/i);
+  assert.notEqual(repository.journeyState?.stage, "human_handoff");
+  assert.equal(repository.journeyState?.scheduling.status, "not_started");
+});
+
 test("explicit scheduling authorization uses the selected service persisted by a short acceptance", async () => {
   const repository = new JourneyTurnRepository([
     "Quero seguir com a recomendação",
