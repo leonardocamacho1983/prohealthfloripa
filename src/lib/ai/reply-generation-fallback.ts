@@ -20,7 +20,7 @@ export type WhatsAppReplyPlan = {
     customerAuthorized: boolean;
   } | null;
   conversationState?: {
-    intent: "social" | "service_discovery" | "service_catalog" | "service_recommendation" | "service_selection" | "scheduling" | "clinical_advice" | "other";
+    intent: "social" | "service_discovery" | "service_catalog" | "service_recommendation" | "service_inquiry" | "service_selection" | "scheduling" | "clinical_advice" | "other";
     selectedService: string | null;
     selectionConfidence: "none" | "low" | "medium" | "high";
     missingScheduleFields: Array<"service" | "day" | "time">;

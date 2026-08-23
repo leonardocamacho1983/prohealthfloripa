@@ -2,6 +2,7 @@ import type { CustomerContext } from "../customer-context/index.ts";
 import type { JourneyAction } from "../journey/types.ts";
 import type { SemanticTurnPlan } from "./semantic-turn-plan.ts";
 import { generateWhatsAppReplyPlan } from "./generate-whatsapp-reply.ts";
+import { buildDirectMassageInquiryPlan } from "./prohealth-conversation-progression.ts";
 import { generateProHealthAgentReplyPlan } from "./prohealth-whatsapp-agent.ts";
 import type { WhatsAppReplyPlan } from "./reply-generation-fallback.ts";
 
@@ -25,6 +26,11 @@ export async function generateReliableProHealthReplyPlan(
   input: ProHealthReplyInput,
   dependencies: { primary?: ReplyGenerator; fallback?: ReplyGenerator } = {},
 ): Promise<WhatsAppReplyPlan> {
+  const directInquiry = buildDirectMassageInquiryPlan(input.message);
+  if (directInquiry) {
+    return { ...directInquiry, generationMode: "deterministic_fallback" };
+  }
+
   const primary = dependencies.primary ?? generateProHealthAgentReplyPlan;
   const fallback = dependencies.fallback ?? generateWhatsAppReplyPlan;
 

@@ -10,6 +10,31 @@ const context = {
   customer: {},
 } satisfies CustomerContext;
 
+test("answers a confirmed price and duration inquiry without calling a model", async () => {
+  let primaryCalls = 0;
+  let fallbackCalls = 0;
+  const result = await generateReliableProHealthReplyPlan({
+    message: "Mensagem 1: Oi quanto custa a massagem relaxante e quanto tempo dura?",
+    context,
+  }, {
+    primary: async () => {
+      primaryCalls += 1;
+      throw new Error("primary should not run");
+    },
+    fallback: async () => {
+      fallbackCalls += 1;
+      throw new Error("fallback should not run");
+    },
+  });
+
+  assert.equal(primaryCalls, 0);
+  assert.equal(fallbackCalls, 0);
+  assert.deepEqual(result.messages, [
+    "Oi! A Massagem Relaxante custa R$ 270 no atendimento avulso e dura 1 hora.",
+  ]);
+  assert.equal(result.conversationState?.intent, "service_inquiry");
+});
+
 test("falls back inside the same delivery when the structured agent produces no output", async () => {
   let fallbackCalls = 0;
   const result = await generateReliableProHealthReplyPlan({
