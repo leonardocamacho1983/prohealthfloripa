@@ -5,6 +5,9 @@ import { neon } from "@neondatabase/serverless";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl) {
+  if (process.env.REQUIRE_TEST_DATABASE_URL === "1") {
+    throw new Error("TEST_DATABASE_URL is required for integration verification.");
+  }
   console.info("Integration database test skipped: TEST_DATABASE_URL is not configured.");
   process.exit(0);
 }
@@ -99,6 +102,103 @@ try {
     staleCloseRejected = true;
   }
   if (!staleCloseRejected) throw new Error("Stale close accepted an unseen customer message");
+
+  const coreInbound = await repository.recordInbound({
+    phoneNumber: "+15550000003",
+    providerMessageId: `integration-core-inbound:${schema}`,
+    content: "Quero saber sobre o plano",
+    providerAccountId: "account-core-test",
+    providerConversationId: "provider-core-test",
+    settleAt: new Date(0),
+  });
+  if (!coreInbound.inserted || coreInbound.revision !== 1) {
+    throw new Error("Chat core did not persist the initial inbound revision");
+  }
+  const duplicateInbound = await repository.recordInbound({
+    phoneNumber: "+15550000003",
+    providerMessageId: `integration-core-inbound:${schema}`,
+    content: "Quero saber sobre o plano",
+    providerAccountId: "account-core-test",
+    providerConversationId: "provider-core-test",
+    settleAt: new Date(0),
+  });
+  if (duplicateInbound.inserted || duplicateInbound.revision !== 1
+    || duplicateInbound.identity.conversationId !== coreInbound.identity.conversationId) {
+    throw new Error("Chat core inbound idempotency failed");
+  }
+
+  const token = `integration-core-token:${schema}`;
+  const acquired = await repository.acquireTurn({
+    conversationId: coreInbound.identity.conversationId,
+    observedRevision: coreInbound.revision,
+    token,
+    leaseSeconds: 60,
+  });
+  if (acquired.kind !== "acquired" || acquired.turn.messages.length !== 1) {
+    throw new Error("Chat core could not acquire the durable inbound revision");
+  }
+  const responsePlan = { bubbles: [{ text: "Posso explicar o plano." }] };
+  const persisted = await repository.persistResponsePlan({
+    conversationId: acquired.turn.conversationId,
+    revision: acquired.turn.revision,
+    token,
+    responsePlan,
+  });
+  if (persisted.kind !== "persisted") throw new Error("Chat core response plan was not persisted");
+
+  const outboundKey = `zernio-turn-${acquired.turn.conversationId}-${acquired.turn.revision}-0`;
+  const reservation = await repository.reserveOutbound({
+    conversationId: acquired.turn.conversationId,
+    revision: acquired.turn.revision,
+    token,
+    bubbleIndex: 0,
+    content: "Posso explicar o plano.",
+    idempotencyKey: outboundKey,
+  });
+  if (reservation !== "reserved") throw new Error("Chat core outbox reservation failed");
+  const pending = await repository.listPendingOutboundDeliveries({
+    conversationId: acquired.turn.conversationId,
+    revision: acquired.turn.revision,
+  });
+  if (pending.length !== 1 || pending[0].idempotencyKey !== outboundKey) {
+    throw new Error("Chat core pending outbox could not be recovered");
+  }
+  await repository.markOutboundSent({ idempotencyKey: outboundKey });
+  if ((await repository.listPendingOutboundDeliveries({
+    conversationId: acquired.turn.conversationId,
+    revision: acquired.turn.revision,
+  })).length !== 0) {
+    throw new Error("Chat core sent outbox remained pending");
+  }
+  if (!await repository.completeTurn({
+    conversationId: acquired.turn.conversationId,
+    revision: acquired.turn.revision,
+    token,
+    state: "replied",
+    responsePlan,
+  })) {
+    throw new Error("Chat core turn completion failed");
+  }
+  const coreState = await sql`SELECT inbound_revision, processed_revision, processing_token
+    FROM conversations WHERE id=${acquired.turn.conversationId}` as Array<{
+      inbound_revision: string | number;
+      processed_revision: string | number;
+      processing_token: string | null;
+    }>;
+  const coreMessages = await sql`SELECT direction, delivery_status, count(*)::int count
+    FROM messages WHERE conversation_id=${acquired.turn.conversationId}
+    GROUP BY direction, delivery_status ORDER BY direction` as Array<{
+      direction: string;
+      delivery_status: string | null;
+      count: number;
+    }>;
+  if (Number(coreState[0]?.inbound_revision) !== 1
+    || Number(coreState[0]?.processed_revision) !== 1
+    || coreState[0]?.processing_token !== null
+    || coreMessages.reduce((total, row) => total + Number(row.count), 0) !== 2
+    || !coreMessages.some((row) => row.direction === "outbound" && row.delivery_status === "sent")) {
+    throw new Error("Chat core final durable state is inconsistent");
+  }
   console.info("Integration migrations passed in isolated schema.");
 } finally {
   await adminSql.query(`DROP SCHEMA "${schema}" CASCADE`);

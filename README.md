@@ -30,7 +30,8 @@ Crie um `.env.local` a partir do `.env.example` e preencha localmente:
 - `CRON_SECRET`: segredo forte usado pela Vercel para autenticar as rotinas de catálogo e início de turno.
 - `JOURNEY_ENGINE_MODE`: opcional; aceita `off`, `shadow` ou `active`. Sem valor explícito, previews e desenvolvimento usam `active`, enquanto produção usa `shadow` para observar a nova jornada sem alterar a resposta enviada.
 - `SEMANTIC_PLANNER_MODE`: opcional; aceita `off`, `shadow` ou `active`. Em `shadow`, registra o plano sem alterar a precedência atual; em `active`, o plano semântico e o gerador natural respondem antes dos templates da jornada. O padrão é `active` em Preview/desenvolvimento e `shadow` em produção.
-- `PROHEALTH_AGENT_MODE`: aceita `off` ou `active`. Sem valor explícito, fica ativo somente em Preview e desligado em produção. Quando ativo, o `ToolLoopAgent` assume a conversa e desliga jornada, planejador e respostas sociais determinísticas.
+
+O chat automático de texto usa o núcleo v5 em todos os ambientes: uma única geração por revisão, com fallback de modelos dentro do mesmo gerador confiável. Jornada e planejador semântico continuam sendo opções internas do turno; não criam consumidores paralelos.
 
 ## Verificação
 
@@ -43,7 +44,7 @@ npm run test:e2e
 npm run build
 ```
 
-Os testes de integração exigem `TEST_DATABASE_URL` e criam um schema efêmero isolado; nunca reutilizam `DATABASE_URL`. Os cenários públicos E2E rodam sem credenciais. Para validar a caixa autenticada, informe `PLAYWRIGHT_STORAGE_STATE` com uma sessão exclusiva de teste.
+Os testes de integração exigem `TEST_DATABASE_URL` e criam um schema efêmero isolado; nunca reutilizam `DATABASE_URL`. No CI, `REQUIRE_TEST_DATABASE_URL=1` impede que a ausência dessa variável seja tratada como sucesso. Os cenários públicos E2E rodam sem credenciais. Para validar a caixa autenticada, informe `PLAYWRIGHT_STORAGE_STATE` com uma sessão exclusiva de teste.
 
 ## Deploy na Vercel
 
@@ -58,7 +59,7 @@ Use Node.js 22 ou superior. Fora da Vercel, configure `AI_GATEWAY_API_KEY`; nos 
 5. Use o teste de webhook da Zernio para confirmar HTTP 200.
 6. Envie uma mensagem de texto do telefone ativado para o número compartilhado da sandbox. Dentro da janela de atendimento de 24 horas, a mensagem receberá uma resposta gerada pelo modelo através do AI Gateway.
 
-As mensagens recebidas em sequência usam uma janela adaptativa: saudações podem ser acolhidas rapidamente, enquanto frases curtas ou incompletas aguardam mais tempo para reunir uma rajada. Cada mensagem nova reinicia essa janela. O Neon controla revisões, lease e idempotência; a Vercel Queue executa o turno com retry. Uma resposta calculada para uma revisão antiga é descartada antes do envio, inclusive durante a margem final anterior ao envio, e a revisão nova considera todos os pedidos acumulados. Em **Vercel → Project → Logs**, filtre por `/api/webhooks/zernio` para ingestão e `/api/queues/whatsapp-turn` para processamento. Os logs não incluem texto, telefone, payload ou credenciais.
+As mensagens recebidas em sequência usam uma janela adaptativa: saudações podem ser acolhidas rapidamente, enquanto frases curtas ou incompletas aguardam mais tempo para reunir uma rajada. Cada mensagem nova reinicia essa janela. O Neon controla revisões, lease e idempotência; a Vercel Queue v5 é o único processador automático e executa o turno com retry. Uma resposta calculada para uma revisão antiga é descartada antes do envio, inclusive durante a margem final anterior ao envio, e a revisão nova considera todos os pedidos acumulados. Em **Vercel → Project → Logs**, filtre por `chat_core.` ou pelas rotas `/api/webhooks/zernio` e `/api/queues/whatsapp-turn`. Os logs não incluem texto, telefone, payload ou credenciais. A arquitetura e o checklist de promoção estão em `docs/chat-core-v5.md`.
 
 A jornada comercial guarda somente estado estruturado e minimizado — objetivo, serviço escolhido, fatos já informados, oferta e preferência de agenda — sem copiar a queixa bruta. Respostas críticas de recomendação, valor, primeira banheira e coleta de agenda usam política determinística; dúvidas abertas continuam no modelo com contexto seletivo. O modo `shadow` registra a decisão candidata, mas preserva integralmente a resposta do fluxo anterior.
 

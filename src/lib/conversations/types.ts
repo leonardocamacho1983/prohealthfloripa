@@ -60,7 +60,7 @@ export interface ConversationJourneyStateStore {
 }
 
 export interface ConversationRepository {
-  recordInbound(input: { phoneNumber: string; providerMessageId: string; content: string; providerAccountId?: string; providerConversationId?: string; settleAt?: Date }): Promise<{ identity: ConversationIdentity; inserted: boolean; messageId?: string; revision: number; conversationStatus?: ConversationStatus; humanExpiresAt?: Date }>;
+  recordInbound(input: { phoneNumber: string; providerMessageId: string; content: string; providerAccountId?: string; providerConversationId?: string; settleAt?: Date }): Promise<{ identity: ConversationIdentity; inserted: boolean; messageId?: string; revision: number; conversationStatus?: ConversationStatus; humanExpiresAt?: Date; processAt?: Date }>;
   recordOutbound(input: { conversationId: string; content: string; actorUserId?: string; actorLabel?: string }): Promise<void>;
   getRecentMessages(conversationId: string, limit: number): Promise<ConversationMessage[]>;
   getCustomerProfile(contactId: string): Promise<CustomerProfile | undefined>;

@@ -1,11 +1,10 @@
 import { after } from "next/server";
 
+import { ingestChatText } from "@/lib/chat-core/ingest-text";
+import { logChatStage } from "@/lib/chat-core/telemetry";
 import { NeonConversationRepository } from "@/lib/conversations/neon-repository";
 import { normalizeBrazilianPhoneNumber } from "@/lib/conversations/phone";
-import { adaptiveBatchDelaySeconds, shouldResumePendingHandoff } from "@/lib/conversations/turn-planning";
 import { enqueueWhatsAppTurn } from "@/lib/conversations/turn-queue";
-import { webhookTurnFailoverDelayMs } from "@/lib/conversations/webhook-turn-failover-delay";
-import { processWebhookTurnFailover } from "@/lib/conversations/webhook-turn-failover";
 import { logProcessingEvent } from "@/lib/observability/safe-log";
 import { enqueueTrainingTurn } from "@/lib/training/queue";
 import { TrainingRepository } from "@/lib/training/repository";
@@ -59,8 +58,12 @@ export async function POST(request: Request) {
   }
 
   const { message } = parsed;
-  logProcessingEvent("info", { event: `Zernio ${message.kind} message received`,
-    eventId: message.eventId, messageId: message.messageId });
+  logChatStage("info", {
+    stage: "webhook_received",
+    eventId: message.eventId,
+    messageId: message.messageId,
+    result: message.kind,
+  });
 
   const phoneNumber = normalizeBrazilianPhoneNumber(message.sender.phoneNumber ?? message.sender.id);
   try {
@@ -144,77 +147,38 @@ export async function POST(request: Request) {
     }
   }
 
-  const delaySeconds = adaptiveBatchDelaySeconds(message.text);
   try {
     const repository = new NeonConversationRepository();
-    const inbound = await repository.recordInbound({
-      phoneNumber,
-      providerMessageId: message.messageId,
-      content: message.text,
-      providerAccountId: message.accountId,
-      providerConversationId: message.conversationId,
-      settleAt: new Date(Date.now() + delaySeconds * 1000),
+    const ingestion = await ingestChatText({
+      message,
+      repository,
+      enqueueTurn: enqueueWhatsAppTurn,
     });
-    const resumedPendingHandoff = shouldResumePendingHandoff(inbound.conversationStatus, message.text)
-      ? await repository.resumePendingHandoff(inbound.identity.conversationId)
-      : false;
-    const queuedForAgent = resumedPendingHandoff
-      || (inbound.conversationStatus !== "human_requested" && inbound.conversationStatus !== "human_active");
-    if (queuedForAgent) {
-      const persistedDelaySeconds = Math.max(0,
-        Math.ceil((inbound.processAt.getTime() - Date.now()) / 1000));
-      const queueMessage = { conversationId: inbound.identity.conversationId,
-        observedRevision: inbound.revision };
-      // Start the provider's official typing signal as soon as the inbound is
-      // durable. Previously it only started after the batching window and turn
-      // acquisition, so the customer saw several seconds of complete silence.
-      const typingPromise = inbound.inserted
-        ? new ZernioWhatsAppProvider(apiKey).sendTypingIndicator({
+    if (ingestion.shouldSignalTyping) {
+      after(async () => {
+        try {
+          await new ZernioWhatsAppProvider(apiKey).sendTypingIndicator({
             accountId: message.accountId,
             conversationId: message.conversationId,
-          }).catch((error) => {
-            logProcessingEvent("warn", {
-              event: "Early WhatsApp typing indicator failed",
-              eventId: message.eventId,
-              messageId: message.messageId,
-              conversationId: inbound.identity.conversationId,
-              error: error instanceof Error ? error.name : "UnknownError",
-            });
-          })
-        : Promise.resolve();
-      // Queue delivery already retries durably. A second delayed consumer used
-      // to race the primary worker and could reinterpret the same revision.
-      await enqueueWhatsAppTurn(queueMessage, persistedDelaySeconds);
-      await typingPromise;
-      if (inbound.inserted) {
-        after(async () => {
-          try {
-            await new Promise((resolve) => setTimeout(resolve,
-              webhookTurnFailoverDelayMs(persistedDelaySeconds)));
-            await processWebhookTurnFailover({
-              apiKey,
-              conversationId: inbound.identity.conversationId,
-              observedRevision: inbound.revision,
-            });
-          } catch (error) {
-            logProcessingEvent("error", {
-              event: "Webhook turn failover failed",
-              eventId: message.eventId,
-              messageId: message.messageId,
-              conversationId: inbound.identity.conversationId,
-              error: error instanceof Error ? error.name : "UnknownError",
-            });
-          }
-        });
-      }
+          });
+        } catch (error) {
+          logProcessingEvent("warn", {
+            event: "Early WhatsApp typing indicator failed",
+            eventId: message.eventId,
+            messageId: message.messageId,
+            conversationId: ingestion.conversationId,
+            error: error instanceof Error ? error.name : "UnknownError",
+          });
+        }
+      });
     }
     logProcessingEvent("info", {
-      event: queuedForAgent ? "WhatsApp message durably queued" : "WhatsApp message stored during human ownership",
+      event: ingestion.outcome === "human_silent"
+        ? "WhatsApp message stored during human ownership"
+        : "WhatsApp message durably queued",
       eventId: message.eventId,
       messageId: message.messageId,
-      result: queuedForAgent
-        ? (resumedPendingHandoff ? "handoff_cancelled_and_queued" : inbound.inserted ? "queued" : "duplicate_requeued")
-        : inbound.conversationStatus ?? "unknown",
+      result: ingestion.outcome,
     });
   } catch (error) {
     logProcessingEvent("error", { event: "WhatsApp message ingestion failed", eventId: message.eventId,
