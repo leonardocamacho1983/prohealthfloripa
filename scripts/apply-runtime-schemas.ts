@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { neon } from "@neondatabase/serverless";
 
+import { splitSqlStatements } from "../src/lib/database/split-sql-statements.ts";
+
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not configured");
 const sql = neon(databaseUrl);
@@ -19,7 +21,8 @@ const migrations = [
 for (const migration of migrations) {
   const path = fileURLToPath(new URL(`../migrations/${migration}`, import.meta.url));
   const source = await readFile(path, "utf8");
-  await sql.query(source);
+  const statements = splitSqlStatements(source);
+  await sql.transaction(statements.map((statement) => sql.query(statement)));
   console.info("Applied", migration);
 }
 

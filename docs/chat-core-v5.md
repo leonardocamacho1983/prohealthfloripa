@@ -39,7 +39,7 @@ Antes de promover uma versão:
 7. Teste na sandbox Zernio com um telefone exclusivo: mensagem simples, rajada de mensagens, duplicata, retry de provedor e handoff humano.
 8. Conferir logs `chat_core.*`: uma revisão deve ter uma cadeia coerente e no máximo uma conclusão.
 
-O `TEST_DATABASE_URL` deve apontar para um banco de teste. O script cria e remove um schema efêmero e se recusa a ser considerado válido no CI quando a variável não existe. Nunca usar `DATABASE_URL` para esse teste.
+O `TEST_DATABASE_URL` deve apontar para um recurso Neon exclusivo de teste. O script cria e remove um banco efêmero por execução e se recusa a ser considerado válido no CI quando a variável não existe ou reutiliza `DATABASE_URL`.
 
 ## Deploy e rollback
 

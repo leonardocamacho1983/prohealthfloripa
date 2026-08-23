@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { neon } from "@neondatabase/serverless";
 
+import { splitSqlStatements } from "../src/lib/database/split-sql-statements.ts";
+
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl) {
   if (process.env.REQUIRE_TEST_DATABASE_URL === "1") {
@@ -12,12 +14,22 @@ if (!databaseUrl) {
   process.exit(0);
 }
 
-const schema = `prohealth_test_${randomBytes(8).toString("hex")}`;
-if (!/^prohealth_test_[a-f0-9]{16}$/.test(schema)) throw new Error("Unsafe test schema name");
+const database = `prohealth_test_${randomBytes(8).toString("hex")}`;
+if (!/^prohealth_test_[a-f0-9]{16}$/.test(database)) throw new Error("Unsafe test database name");
+if (process.env.DATABASE_URL && process.env.DATABASE_URL === databaseUrl) {
+  throw new Error("TEST_DATABASE_URL must not reuse DATABASE_URL.");
+}
+if (
+  process.env.TEST_NEON_PROJECT_ID
+  && process.env.DATABASE_NEON_PROJECT_ID
+  && process.env.TEST_NEON_PROJECT_ID === process.env.DATABASE_NEON_PROJECT_ID
+) {
+  throw new Error("TEST_DATABASE_URL must use a Neon project separate from DATABASE_URL.");
+}
 const adminSql = neon(databaseUrl);
-await adminSql.query(`CREATE SCHEMA "${schema}"`);
+await adminSql.query(`CREATE DATABASE "${database}"`);
 const scopedUrl = new URL(databaseUrl);
-scopedUrl.searchParams.set("options", `-c search_path=${schema},public`);
+scopedUrl.pathname = `/${database}`;
 const sql = neon(scopedUrl.toString());
 
 try {
@@ -34,12 +46,14 @@ try {
   ];
   for (let index = 0; index < migrations.length; index += 1) {
     const file = `${migrations[index]}_${names[index]}.sql`;
-    await sql.query(await readFile(`${directory}${file}`, "utf8"));
+    const statements = splitSqlStatements(await readFile(`${directory}${file}`, "utf8"));
+    await sql.transaction(statements.map((statement) => sql.query(statement)));
   }
   // Reapply the additive release to prove migration idempotency.
   for (let index = 14; index < migrations.length; index += 1) {
     const file = `${migrations[index]}_${names[index]}.sql`;
-    await sql.query(await readFile(`${directory}${file}`, "utf8"));
+    const statements = splitSqlStatements(await readFile(`${directory}${file}`, "utf8"));
+    await sql.transaction(statements.map((statement) => sql.query(statement)));
   }
   const rows = await sql`SELECT
     to_regclass('conversation_events') IS NOT NULL events,
@@ -105,7 +119,7 @@ try {
 
   const coreInbound = await repository.recordInbound({
     phoneNumber: "+15550000003",
-    providerMessageId: `integration-core-inbound:${schema}`,
+    providerMessageId: `integration-core-inbound:${database}`,
     content: "Quero saber sobre o plano",
     providerAccountId: "account-core-test",
     providerConversationId: "provider-core-test",
@@ -116,7 +130,7 @@ try {
   }
   const duplicateInbound = await repository.recordInbound({
     phoneNumber: "+15550000003",
-    providerMessageId: `integration-core-inbound:${schema}`,
+    providerMessageId: `integration-core-inbound:${database}`,
     content: "Quero saber sobre o plano",
     providerAccountId: "account-core-test",
     providerConversationId: "provider-core-test",
@@ -127,7 +141,7 @@ try {
     throw new Error("Chat core inbound idempotency failed");
   }
 
-  const token = `integration-core-token:${schema}`;
+  const token = `integration-core-token:${database}`;
   const acquired = await repository.acquireTurn({
     conversationId: coreInbound.identity.conversationId,
     observedRevision: coreInbound.revision,
@@ -199,7 +213,7 @@ try {
     || !coreMessages.some((row) => row.direction === "outbound" && row.delivery_status === "sent")) {
     throw new Error("Chat core final durable state is inconsistent");
   }
-  console.info("Integration migrations passed in isolated schema.");
+  console.info("Integration migrations and chat core passed in an isolated database.");
 } finally {
-  await adminSql.query(`DROP SCHEMA "${schema}" CASCADE`);
+  await adminSql.query(`DROP DATABASE "${database}" WITH (FORCE)`);
 }

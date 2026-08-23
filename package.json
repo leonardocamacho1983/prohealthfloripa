@@ -12,10 +12,10 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --test --experimental-strip-types src/lib/**/*.test.ts",
-    "test:integration": "node --env-file-if-exists=.env.local --import tsx scripts/test-integration.ts",
+    "test:integration": "node --import ./scripts/register-server-only-loader.mjs --env-file-if-exists=.env.local --import tsx scripts/test-integration.ts",
     "test:evaluation": "node --test --experimental-strip-types src/lib/evaluations/*.test.ts src/lib/knowledge/*.test.ts",
     "test:e2e": "playwright test",
-    "db:ensure": "node --env-file=.env.local --import tsx scripts/apply-runtime-schemas.ts",
+    "db:ensure": "node --import ./scripts/register-server-only-loader.mjs --env-file=.env.local --import tsx scripts/apply-runtime-schemas.ts",
     "verify": "npm run lint && npm run test && npm run test:integration && npm run test:evaluation && npm run build"
   },
   "dependencies": {

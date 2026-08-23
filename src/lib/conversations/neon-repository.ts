@@ -570,7 +570,8 @@ export class NeonConversationRepository implements ConversationRepository, Conve
     if (rows[0].contact_id) {
       await sql`INSERT INTO interaction_events (contact_id, event_type, metadata)
         VALUES (${rows[0].contact_id}, 'returned_to_agent', jsonb_build_object(
-          'conversationId', ${input.conversationId}, 'actorUserId', ${input.actorUserId}))`;
+          'conversationId', ${input.conversationId}::text,
+          'actorUserId', ${input.actorUserId}::text))`;
     }
     return { observedRevision: Number(rows[0].observed_revision), shouldQueue: rows[0].should_queue };
   }

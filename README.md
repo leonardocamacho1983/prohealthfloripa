@@ -44,7 +44,7 @@ npm run test:e2e
 npm run build
 ```
 
-Os testes de integração exigem `TEST_DATABASE_URL` e criam um schema efêmero isolado; nunca reutilizam `DATABASE_URL`. No CI, `REQUIRE_TEST_DATABASE_URL=1` impede que a ausência dessa variável seja tratada como sucesso. Os cenários públicos E2E rodam sem credenciais. Para validar a caixa autenticada, informe `PLAYWRIGHT_STORAGE_STATE` com uma sessão exclusiva de teste.
+Os testes de integração exigem `TEST_DATABASE_URL` e criam um banco efêmero isolado dentro do recurso Neon exclusivo de testes; nunca reutilizam `DATABASE_URL`. No CI, `REQUIRE_TEST_DATABASE_URL=1` impede que a ausência dessa variável seja tratada como sucesso. Os cenários públicos E2E rodam sem credenciais. Para validar a caixa autenticada, informe `PLAYWRIGHT_STORAGE_STATE` com uma sessão exclusiva de teste.
 
 ## Deploy na Vercel
 
